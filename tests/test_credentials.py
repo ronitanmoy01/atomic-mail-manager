@@ -244,12 +244,9 @@ class TestMasterKey:
         path = tmp_path / "master.key"
         # A dpapi-wrapped document that is not real DPAPI output (garbage) must fail loudly, not return junk.
         path.write_text(json.dumps({"scheme": "dpapi", "data": "AAAA"}), encoding="utf-8")
-        if sys.platform == "win32":
-            with pytest.raises(RuntimeError):
-                MasterKey(path).get()
-        else:
-            key = MasterKey(path).get()
-            assert len(key) != 32 or key == b"\x00\x00\x00"  # off-Windows the scheme is read literally
+        # Off Windows DPAPI is unavailable, so it also cannot be unwrapped: both must raise.
+        with pytest.raises(RuntimeError):
+            MasterKey(path).get()
 
 
 # --------------------------------------------------------------------------- PIN hashing
