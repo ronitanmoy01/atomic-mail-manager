@@ -1,0 +1,137 @@
+{% from "partials/icons.html" import icon %}
+{% set is_acct_page = current_path == '/accounts' %}
+{% set cur_status = request.query_params.get('status', '') if request else '' %}
+{% set cur_group = request.query_params.get('group_id', '') if request else '' %}
+{% set on_nav = {
+  'dashboard': current_path == '/',
+  'accounts': is_acct_page and not cur_status and not cur_group,
+  'logged_in': is_acct_page and cur_status == 'logged_in',
+  'login_required': is_acct_page and cur_status == 'login_required',
+  'favorite': is_acct_page and cur_status == 'favorite',
+  'groups': current_path == '/groups',
+  'sessions': current_path == '/sessions' or current_path.startswith('/sessions/'),
+  'import': current_path == '/import',
+  'export': current_path == '/export',
+  'logs': current_path == '/logs',
+  'settings': current_path == '/settings',
+  'about': current_path == '/about',
+} %}
+<!doctype html>
+<html lang="en"{% if theme in ('light', 'dark') %} data-theme="{{ theme }}"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>{{ app_name }} · {% block title %}{% endblock %}</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%236366f1'/%3E%3Crect x='7' y='10' width='18' height='13' rx='2.5' fill='none' stroke='%23fff' stroke-width='2.2'/%3E%3Cpath d='m8 12 8 5 8-5' fill='none' stroke='%23fff' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/css/app.css?v={{ static_version('css/app.css') }}">
+</head>
+<body>
+  {% if msg %}
+  <div class="toast toast-{{ level|default('success') }}" id="toast" role="status" aria-live="polite">
+    <span class="grow">{{ msg }}</span>
+    <button type="button" class="toast-close" data-toast-close aria-label="Dismiss">{{ icon('x', 16) }}</button>
+  </div>
+  {% endif %}
+
+  <div class="nav-overlay" aria-hidden="true"></div>
+
+  <div class="app-shell">
+    <aside class="sidebar" id="sidebar" aria-label="Main navigation">
+      <a class="brand" href="/" title="{{ app_name }}">
+        <span class="brand-mark" aria-hidden="true">{{ icon('mail', 19) }}</span>
+        <span class="brand-text">
+          <span class="brand-name">{{ app_name }}</span>
+          <span class="brand-version">v{{ app_version }}</span>
+        </span>
+      </a>
+
+      <nav class="nav" aria-label="Primary">
+        <a class="nav-link" href="/"{% if on_nav.dashboard %} aria-current="page"{% endif %}>
+          {{ icon('layout-dashboard') }}<span class="nav-label">Dashboard</span>
+        </a>
+
+        <div class="nav-section" id="nav-accounts">Accounts</div>
+        <a class="nav-link" href="/accounts"{% if on_nav.accounts %} aria-current="page"{% endif %}>
+          {{ icon('users') }}<span class="nav-label">All Accounts</span>
+          <span class="nav-badge" title="{{ nav.total|default(0) }} accounts in total">{{ nav.total|default(0) }}</span>
+        </a>
+        <a class="nav-link" href="/accounts?status=logged_in"{% if on_nav.logged_in %} aria-current="page"{% endif %}>
+          {{ icon('user-check') }}<span class="nav-label">Logged-in Accounts</span>
+          <span class="nav-badge" title="{{ nav.logged_in|default(0) }} logged in">{{ nav.logged_in|default(0) }}</span>
+        </a>
+        <a class="nav-link" href="/accounts?status=login_required"{% if on_nav.login_required %} aria-current="page"{% endif %}>
+          {{ icon('log-in') }}<span class="nav-label">Login Required</span>
+          <span class="nav-badge" title="{{ nav.login_required|default(0) }} need login">{{ nav.login_required|default(0) }}</span>
+        </a>
+        <a class="nav-link" href="/accounts?status=favorite"{% if on_nav.favorite %} aria-current="page"{% endif %}>
+          {{ icon('star') }}<span class="nav-label">Favorites</span>
+          <span class="nav-badge" title="{{ nav.favorite|default(0) }} favorites">{{ nav.favorite|default(0) }}</span>
+        </a>
+        <a class="nav-link" href="/groups"{% if on_nav.groups %} aria-current="page"{% endif %}>
+          {{ icon('folder') }}<span class="nav-label">Account Groups</span>
+        </a>
+
+        <div class="nav-section" id="nav-sessions">Sessions &amp; data</div>
+        <a class="nav-link" href="/sessions"{% if on_nav.sessions %} aria-current="page"{% endif %}>
+          {{ icon('monitor') }}<span class="nav-label">Browser Sessions</span>
+          <span class="nav-badge{% if (nav.sessions_active|default(0)) > 0 %} nav-badge-live{% endif %}" title="{{ nav.sessions_active|default(0) }} of {{ nav.max_contexts|default(0) }} browser contexts active">{{ nav.sessions_active|default(0) }}/{{ nav.max_contexts|default(0) }}</span>
+        </a>
+        <a class="nav-link" href="/import"{% if on_nav.import %} aria-current="page"{% endif %}>
+          {{ icon('upload') }}<span class="nav-label">Import Accounts</span>
+        </a>
+        <a class="nav-link" href="/export"{% if on_nav.export %} aria-current="page"{% endif %}>
+          {{ icon('download') }}<span class="nav-label">Export Accounts</span>
+        </a>
+        <a class="nav-link" href="/logs"{% if on_nav.logs %} aria-current="page"{% endif %}>
+          {{ icon('scroll-text') }}<span class="nav-label">Activity Logs</span>
+        </a>
+
+        <div class="nav-section" id="nav-system">System</div>
+        <a class="nav-link" href="/settings"{% if on_nav.settings %} aria-current="page"{% endif %}>
+          {{ icon('settings') }}<span class="nav-label">Settings</span>
+        </a>
+        <a class="nav-link" href="/about"{% if on_nav.about %} aria-current="page"{% endif %}>
+          {{ icon('info') }}<span class="nav-label">About</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-foot">
+        Local only · bound to 127.0.0.1<br>
+        Passwords stay in the encrypted credential vault.
+      </div>
+    </aside>
+
+    <div class="main-col">
+      <header class="topbar">
+        <button type="button" id="nav-toggle" class="btn btn-icon btn-ghost nav-toggle" aria-label="Open navigation menu" aria-controls="sidebar" aria-expanded="false" title="Menu">
+          {{ icon('menu', 20) }}
+        </button>
+        <div class="topbar-title">{% block page_title %}{{ self.title() }}{% endblock %}</div>
+        <div class="topbar-actions">
+          <form method="post" action="/settings/lock" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-icon btn-ghost" title="Lock dashboard" aria-label="Lock dashboard">
+              {{ icon('lock', 18) }}
+            </button>
+          </form>
+          <button type="button" id="theme-toggle" class="btn btn-icon btn-ghost theme-toggle" aria-label="Toggle light or dark theme" aria-pressed="false" title="Toggle theme">
+            <span class="theme-icon-sun">{{ icon('sun', 18, 'icon-sun') }}</span>
+            <span class="theme-icon-moon">{{ icon('moon', 18, 'icon-moon') }}</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="content">
+        {% block content %}{% endblock %}
+      </main>
+    </div>
+  </div>
+
+  <span id="status-meta" data-poll-url="/sessions/status" hidden aria-hidden="true"></span>
+
+  <script src="/static/js/app.js?v={{ static_version('js/app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

@@ -1,0 +1,117 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+
+{% block title %}About{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ icon('info', 22) }} About {{ app_name }}</h1>
+    <p class="sub">Version {{ app_version }} · locally hosted on 127.0.0.1 only</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/settings">{{ icon('settings', 16) }} Settings</a>
+    <a class="btn btn-ghost" href="/">{{ icon('layout-dashboard', 16) }} Dashboard</a>
+  </div>
+</div>
+
+<section class="card" aria-labelledby="about-what-title">
+  <div class="detail-hero">
+    <span class="lock-logo" style="margin-bottom: 0" aria-hidden="true">{{ icon('mail', 28) }}</span>
+    <div class="detail-main">
+      <h2 id="about-what-title" class="detail-email" style="font-size: 18px">{{ app_name }}</h2>
+      <p class="muted">A private, locally hosted control panel for organising and opening your personal <code>@atomicmail.io</code> mailboxes — built to comfortably manage 50+ accounts without switching browser windows, logging out and back in, or juggling bookmarks.</p>
+    </div>
+  </div>
+  <p class="small muted mt-3">Data directory: <span class="mono">{{ data_dir }}</span></p>
+</section>
+
+<div class="grid-2">
+  <section class="card" aria-labelledby="about-is-title">
+    <div class="card-head"><h2 id="about-is-title">{{ icon('check-circle', 17) }} What AMM is</h2></div>
+    <ul class="steps">
+      <li>A local dashboard to <strong>add, group, search and favourite</strong> your own <code>@atomicmail.io</code> accounts.</li>
+      <li>A launcher that opens the Atomic Mail mailbox entry (<code>https://atomicmail.io/app/mailbox/</code>) in an <strong>isolated, persistent browser profile per account</strong>, so accounts never share cookies or local storage. With a valid saved session the site lands on your mailbox; without one it sends the tab to the official sign-in page (<code>/app/auth/sign-in</code>).</li>
+      <li>An optional <strong>Auto sign in</strong> (account page, Sessions page and account menu): passwords are stored in the encrypted credential vault and, on your request, AMM types the stored email and password into the official two-step sign-in form and presses the site's own buttons. It never bypasses CAPTCHA or MFA — it pauses and hands the window back to you if they appear.</li>
+      <li>A small, careful record of activity (events only) and an encrypted backup tool for your account list.</li>
+    </ul>
+  </section>
+
+  <section class="card" aria-labelledby="about-not-title">
+    <div class="card-head"><h2 id="about-not-title">{{ icon('ban', 17) }} What AMM is not</h2></div>
+    <ul class="steps">
+      <li><strong>Not an email client, mail server or replacement for Atomic Mail.</strong> It never sends, receives or stores email.</li>
+      <li>It does not use IMAP, SMTP, POP3 or JMAP, and never talks to any mail API.</li>
+      <li>It does <strong>not bypass CAPTCHA, MFA, anti-bot protections or account restrictions</strong>, and it does not manipulate tokens or forge authentication requests.</li>
+      <li>It does not automate bulk sign-ins or scrape mailbox contents.</li>
+      <li>It does not connect to the internet on its own — only the browser window you see loads the Atomic Mail site.</li>
+    </ul>
+  </section>
+</div>
+
+<section class="card" aria-labelledby="about-sessions-title">
+  <div class="card-head"><h2 id="about-sessions-title">{{ icon('monitor', 17) }} How sessions work</h2></div>
+  <div class="grid-3">
+    <div>
+      <h3 style="margin-bottom: 6px">{{ icon('hard-drive', 15) }} Persistent profiles on disk</h3>
+      <p class="small muted">Every account has its own browser profile folder under the data directory. Cookies, local storage and sign-in state stay in that profile and are reused after AMM or the browser restarts. Your sign-in survives restarts the same way it would in a normal browser.</p>
+    </div>
+    <div>
+      <h3 style="margin-bottom: 6px">{{ icon('play', 15) }} Lazy start and an LRU cap</h3>
+      <p class="small muted">No browser starts until you open an account. At most {{ nav.max_contexts|default(3) }} contexts run at once; when you open another, the least-recently-used context is closed first. Closing a context keeps its profile, so you usually stay signed in.</p>
+    </div>
+    <div>
+      <h3 style="margin-bottom: 6px">{{ icon('clock', 15) }} Inactivity sweep</h3>
+      <p class="small muted">Contexts that have been idle are closed automatically, and you can close inactive contexts or all contexts yourself from the Browser Sessions page. The profile is kept either way; a profile is only wiped by Reset browser profile.</p>
+    </div>
+  </div>
+  <p class="small muted mt-3">Sign-in detection is best-effort: after you sign in inside the browser window, press Check status on the account page (or wait for the automatic status check) to refresh what the dashboard shows.</p>
+</section>
+
+<section class="card" aria-labelledby="about-limits-title">
+  <div class="card-head"><h2 id="about-limits-title">{{ icon('alert-triangle', 17) }} Honest limitations</h2></div>
+  <ul class="steps">
+    <li><strong>Cloudflare challenge:</strong> atomicmail.io may present a Cloudflare challenge (observed during development from a non-browser client); complete it manually in the browser window.</li>
+    <li><strong>Sign-in page selectors can change:</strong> the two-step form selectors were confirmed against the live sign-in page (<code>/app/auth/sign-in</code>), but Atomic Mail may change it. If <strong>Auto sign in</strong> cannot find the fields, sign in in the browser window yourself.</li>
+    <li><strong>Sign-in success is detected heuristically</strong> from the resulting mailbox page; a wrong password is reported quickly from the site's own error message, but still use Check status to refresh and treat it as a hint rather than a guarantee.</li>
+    <li><strong>No token manipulation:</strong> AMM does not manipulate tokens or forge authentication requests.</li>
+    <li><strong>Concurrent-session limits</strong> are Atomic Mail's policy and are not circumvented.</li>
+    <li><strong>One machine, one user:</strong> passwords are encrypted in the local credential vault (<code>credentials.vault</code>, keyed by <code>master.key</code>) and backups use the same key — they cannot be read without your data directory.</li>
+  </ul>
+</section>
+
+<div class="grid-2">
+  <section class="card" aria-labelledby="about-local-title">
+    <div class="card-head"><h2 id="about-local-title">{{ icon('shield-check', 17) }} Local-only by design</h2></div>
+    <ul class="steps">
+      <li>The dashboard binds to <code>127.0.0.1</code> only and is not reachable from other devices on your network.</li>
+      <li>There are no external scripts, fonts, analytics or CDN resources — the interface works offline.</li>
+      <li>All data stays in <code>{{ data_dir }}</code> unless you set <code>AMM_DATA_DIR</code>.</li>
+      <li>Passwords are never written to the database, logs, exports or this interface.</li>
+      <li>State-changing actions are protected by a per-session CSRF token.</li>
+    </ul>
+  </section>
+
+  <section class="card" aria-labelledby="about-built-title">
+    <div class="card-head"><h2 id="about-built-title">{{ icon('info', 17) }} Technical details</h2></div>
+    <dl class="kv kv-tight">
+      <dt>Name</dt><dd>{{ app_name }}</dd>
+      <dt>Version</dt><dd>{{ app_version }}</dd>
+      <dt>Server</dt><dd>Local FastAPI server, <code>127.0.0.1</code> only</dd>
+      <dt>Interface</dt><dd>Jinja2 templates + one stylesheet + one vanilla script</dd>
+      <dt>Browser engine</dt><dd>Playwright Chromium, or your installed Chromium-based browser</dd>
+      <dt>Credential store</dt><dd>Encrypted local vault (<code>credentials.vault</code>, keyed by <code>master.key</code>) — the OS credential manager is never used</dd>
+      <dt>Data directory</dt><dd><span class="mono">{{ data_dir }}</span></dd>
+    </dl>
+  </section>
+</div>
+
+<section class="card" aria-labelledby="about-next-title">
+  <div class="card-head"><h2 id="about-next-title">{{ icon('gauge', 17) }} Quick links</h2></div>
+  <div class="quick-actions">
+    <a class="quick-action" href="/accounts">{{ icon('users', 17) }} Manage accounts <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+    <a class="quick-action" href="/sessions">{{ icon('monitor', 17) }} Browser sessions <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+    <a class="quick-action" href="/settings#backups">{{ icon('archive', 17) }} Encrypted backups <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+  </div>
+</section>
+{% endblock %}

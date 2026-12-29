@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/account_macros.html" import avatar with context %}
+
+{% block title %}{{ 'Edit account' if is_edit else 'Add account' }}{% endblock %}
+
+{% block content %}
+{% set use_form = form is defined and form %}
+{% set v_email = form.get('email', '') if use_form else ((account.email if account else '') or '') %}
+{% set v_name = form.get('display_name', '') if use_form else ((account.display_name if account else '') or '') %}
+{% set v_desc = form.get('description', '') if use_form else ((account.description if account else '') or '') %}
+{% set v_notes = form.get('notes', '') if use_form else ((account.notes if account else '') or '') %}
+{% set v_new_group = form.get('new_group', '') if use_form else '' %}
+{% set v_group = (form.get('group_id', '')|string) if use_form else ((account.group_id|string) if account and account.group_id else '') %}
+{% set v_fav = form.get('favorite', False) if use_form else (account.favorite if account else False) %}
+{% set v_enabled = form.get('enabled', True) if use_form else (account.enabled if account else True) %}
+
+<div class="page-head">
+  <div>
+    <h1>{{ icon('pencil' if is_edit else 'user-plus', 22) }} {{ 'Edit account' if is_edit else 'Add account' }}</h1>
+    <p class="sub">{% if is_edit %}Update the saved details for this mailbox. Its browser profile and stored credential are kept.{% else %}Save a new @atomicmail.io mailbox so AMM can open it in its own isolated browser profile.{% endif %}</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-ghost" href="{{ '/accounts/' ~ account.id if is_edit and account else '/accounts' }}">{{ icon('arrow-left', 16) }} Back</a>
+  </div>
+</div>
+
+<div class="grid-main-side">
+  <section class="card" aria-labelledby="account-form-title">
+    <div class="card-head">
+      <h2 id="account-form-title">{{ icon('mail', 17) }} Account details</h2>
+      {% if is_edit and account %}<span class="chip">{{ icon('hard-drive', 13) }} Profile <span class="mono">{{ account.profile_id }}</span></span>{% endif %}
+    </div>
+
+    {% if error %}
+    <div class="alert alert-error" role="alert" style="margin-bottom: 14px">{{ icon('alert-circle', 17) }}<span>{{ error }}</span></div>
+    {% endif %}
+
+    <form method="post" action="{{ '/accounts/' ~ account.id if is_edit and account else '/accounts' }}" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="form-grid">
+        <div class="field span-2">
+          <label class="field-label" for="email">Email address</label>
+          <input class="input" type="email" id="email" name="email" value="{{ v_email }}" placeholder="account@atomicmail.io" required maxlength="254" autocomplete="off" spellcheck="false" autofocus aria-describedby="email-hint">
+          <span class="field-hint" id="email-hint">Must be an @atomicmail.io address. It is stored lower-cased and must be unique.</span>
+        </div>
+
+        <div class="field span-2">
+          <label class="field-label" for="display_name">Display name <span class="muted">(optional)</span></label>
+          <input class="input" type="text" id="display_name" name="display_name" value="{{ v_name }}" placeholder="e.g. Personal primary mailbox" maxlength="120" autocomplete="off">
+          <span class="field-hint">A short label to help you recognise the account. Maximum 120 characters.</span>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="group_id">Group</label>
+          <select class="select" id="group_id" name="group_id">
+            <option value="">No group</option>
+            {% for g, n in groups %}
+            <option value="{{ g.id }}"{% if v_group == g.id|string %} selected{% endif %}>{{ g.name }} ({{ n }})</option>
+            {% endfor %}
+          </select>
+          <span class="field-hint">Leave as “No group” to keep it ungrouped (or fall back to your default group).</span>
+        </div>
+
+        <div class="field">
+          <label class="field-label" for="new_group">Or create a new group…</label>
+          <input class="input" type="text" id="new_group" name="new_group" value="{{ v_new_group }}" placeholder="New group name" maxlength="80" autocomplete="off">
+          <span class="field-hint">Filled in? This wins over the dropdown and the group is created if needed.</span>
+        </div>
+
+        <div class="field span-2">
+          <label class="field-label" for="description">Description <span class="muted">(optional)</span></label>
+          <textarea class="textarea textarea-sm" id="description" name="description" rows="2" maxlength="2000" placeholder="What is this mailbox used for?">{{ v_desc }}</textarea>
+        </div>
+
+        <div class="field span-2">
+          <label class="field-label" for="notes">Notes <span class="muted">(optional)</span></label>
+          <textarea class="textarea" id="notes" name="notes" rows="4" maxlength="4000" placeholder="Recovery hints, aliases, anything non-secret (never store passwords here)">{{ v_notes }}</textarea>
+          <span class="field-hint">Notes are exported with the account metadata. Do not put passwords or recovery codes here — use the credential card on the account page.</span>
+        </div>
+
+        <div class="field span-2">
+          <label class="field-label" for="password">Password <span class="muted">(optional — needed for Auto sign in)</span></label>
+          <div class="password-field">
+            <input class="input" type="password" id="password" name="password" autocomplete="new-password" maxlength="1024" placeholder="{{ 'Leave blank to keep the stored password' if is_edit and account and account.credential_ref else 'Enter password' }}" aria-describedby="password-hint">
+            <button type="button" class="btn btn-icon" data-toggle-password="password" aria-label="Show password" aria-pressed="false" title="Show or hide the password">{{ icon('eye', 17) }}</button>
+          </div>
+          <span class="field-hint" id="password-hint">Saved in the encrypted credential vault (never in the database, logs, exports or page source). It is never shown again after saving.{% if is_edit and account and account.credential_ref %} A password is already stored — leave blank to keep it.{% endif %}</span>
+        </div>
+
+        <div class="field span-2">
+          <label class="check" for="favorite">
+            <input type="checkbox" id="favorite" name="favorite"{% if v_fav %} checked{% endif %}>
+            <span>{{ icon('star', 15) }} Mark as favorite (pins it to the Favorites view)</span>
+          </label>
+          <label class="check" for="enabled">
+            <input type="checkbox" id="enabled" name="enabled"{% if v_enabled %} checked{% endif %}>
+            <span>{{ icon('power', 15) }} Enabled — allowed to open a browser session</span>
+          </label>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary">{{ icon('check', 16) }} {{ 'Save changes' if is_edit else 'Add account' }}</button>
+        <a class="btn btn-ghost" href="{{ '/accounts/' ~ account.id if is_edit and account else '/accounts' }}">Cancel</a>
+      </div>
+    </form>
+  </section>
+
+  <div class="stack">
+    {% if is_edit and account %}
+    <section class="card" aria-labelledby="account-snapshot-title">
+      <div class="card-head"><h2 id="account-snapshot-title">{{ icon('user', 17) }} Current account</h2></div>
+      <div class="row" style="flex-wrap: nowrap; margin-bottom: 12px">
+        {{ avatar(account, 'avatar-lg') }}
+        <div class="cell-stack">
+          <span class="account-email">{{ account.email }}</span>
+          {% if account.display_name %}<span class="account-name">{{ account.display_name }}</span>{% endif %}
+        </div>
+      </div>
+      <dl class="kv kv-tight">
+        <dt>Created</dt><dd>{{ account.created_at|dt }}</dd>
+        <dt>Last login</dt><dd>{{ account.last_login_at|dt }}</dd>
+        <dt>Last activity</dt><dd>{{ account.last_activity_at|dt }}</dd>
+        <dt>Profile ID</dt><dd><span class="mono">{{ account.profile_id }}</span></dd>
+      </dl>
+      <p class="mt-3"><a class="small" href="/accounts/{{ account.id }}">Open account details {{ icon('arrow-right', 13) }}</a></p>
+    </section>
+    {% endif %}
+
+    <section class="card" aria-labelledby="account-help-title">
+      <div class="card-head"><h2 id="account-help-title">{{ icon('info', 17) }} How it works</h2></div>
+      <ul class="steps">
+        <li>Enter the mailbox email, any other details you want, and (optionally) its password — all on this one form. The password is kept in the encrypted credential vault, never in the database. Saving the account with a password starts Auto sign in straight away.</li>
+        <li>Each account gets its own persistent browser profile under the AMM data folder.</li>
+        <li>Open the mailbox from the account page, then press <strong>Auto sign in</strong>: AMM types the stored email and password into the official sign-in page. CAPTCHA and MFA are never bypassed — AMM stops and leaves the window to you.</li>
+        {% if not is_edit %}
+        <li>Adding several accounts at once? Use <a href="/import">Import accounts</a> with a CSV, TXT or JSON file.</li>
+        {% endif %}
+      </ul>
+    </section>
+  </div>
+</div>
+{% endblock %}

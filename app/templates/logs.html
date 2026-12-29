@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+
+{% block title %}Activity Logs{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ icon('scroll-text', 22) }} Activity Logs</h1>
+    <p class="sub">{{ total }} recorded event{{ '' if total == 1 else 's' }}{% if event or account_id %} matching your filter{% endif %} · newest first.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-ghost" href="/logs">{{ icon('refresh-cw', 16) }} Reset filters</a>
+  </div>
+</div>
+
+<form method="get" action="/logs" class="filters" role="search" aria-label="Filter activity logs">
+  <div class="field field-q">
+    <label class="field-label" for="log-event">Event type</label>
+    <select class="select" id="log-event" name="event">
+      <option value="">All events</option>
+      {% for key, label in events.items() %}
+      <option value="{{ key }}"{% if event == key %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  {% if account_id is not none %}
+  <input type="hidden" name="account_id" value="{{ account_id }}">
+  <div class="field">
+    <span class="field-label">Account filter</span>
+    <span class="chip chip-primary" title="Showing events for account #{{ account_id }}">{{ icon('user', 12) }} Account #{{ account_id }}</span>
+  </div>
+  {% endif %}
+  <div class="filter-btns">
+    <button type="submit" class="btn btn-primary">{{ icon('filter', 15) }} Filter</button>
+    <a class="btn btn-ghost" href="/logs">Clear</a>
+  </div>
+</form>
+
+<section class="card card-flush" aria-labelledby="logs-title">
+  <div class="card-head" style="padding-bottom: 12px">
+    <h2 id="logs-title">{{ icon('history', 17) }} Event history</h2>
+    {% if account_id is not none %}<a class="small" href="/accounts/{{ account_id }}">Back to account {{ icon('arrow-right', 13) }}</a>{% endif %}
+  </div>
+
+  {% if logs %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Time (UTC)</th>
+          <th>Event</th>
+          <th class="col-opt">Account</th>
+          <th>Message</th>
+          <th class="col-opt">Level</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for l in logs %}
+        <tr>
+          <td class="cells-time nowrap" title="{{ l.ts|dt_full }}">{{ l.ts|dt }}</td>
+          <td>
+            <span class="row" style="gap: 7px; flex-wrap: nowrap">
+              <span class="log-dot log-{{ l.level|default('info') }}" style="margin-top: 0" aria-hidden="true"></span>
+              <span class="cell-strong nowrap">{{ events.get(l.event, l.event|replace('_', ' ')|capitalize) }}</span>
+            </span>
+          </td>
+          <td class="col-opt">
+            {% if l.account_id %}
+            <a class="cell-email" href="/accounts/{{ l.account_id }}" title="Open account #{{ l.account_id }}">{{ l.email or ('Account #' ~ l.account_id) }}</a>
+            {% else %}
+            <span class="muted">{{ l.email or '—' }}</span>
+            {% endif %}
+          </td>
+          <td class="cell-wrap">{{ l.message or '—' }}</td>
+          <td class="col-opt"><span class="small muted">{{ l.level|default('info')|capitalize }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-foot">Showing page {{ page }} of {{ pages }} · {{ total }} event{{ '' if total == 1 else 's' }} in total</div>
+  {% else %}
+  <div class="empty">
+    <span class="empty-icon">{{ icon('scroll-text', 24) }}</span>
+    <span class="empty-title">No activity logged{% if event or account_id %} for this filter{% endif %}</span>
+    <span class="empty-text">{% if event or account_id %}Try another event type or clear the filter to see every recorded event.{% else %}Events such as adding accounts, opening browsers, sign-in checks and settings changes are recorded here.{% endif %}</span>
+    <div class="empty-actions">
+      {% if event or account_id %}<a class="btn btn-sm" href="/logs">Clear filter</a>{% endif %}
+      <a class="btn btn-sm btn-ghost" href="/">Back to dashboard</a>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+{% if pages > 1 %}
+{% include "partials/pagination.html" %}
+{% endif %}
+
+<p class="small muted">The activity log records events only — never passwords, cookies, tokens or recovery phrases.</p>
+{% endblock %}

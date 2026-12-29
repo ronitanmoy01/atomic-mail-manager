@@ -1,0 +1,94 @@
+{# Accounts results region. Rendered inside accounts.html and returned alone for live filter/sort/pagination fetches. #}
+{% from "partials/icons.html" import icon %}
+{% from "partials/account_macros.html" import status_badge, group_tag, avatar, open_button, account_menu with context %}
+{% set self_url = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
+<div id="accounts-results" data-total="{{ total }}" data-count-text="{{ count_text }}" data-title="{{ filter_title }}" data-page-title="{{ page_title }}">
+{% if accounts %}
+{% if view == 'table' %}
+<section class="card card-flush" aria-label="Accounts table">
+  <div class="table-wrap accounts-table-wrap">
+    <table class="data-table accounts-table">
+      <thead>
+        <tr>
+          <th class="col-check">
+            <label class="sr-only" for="bulk-select-all">Select all on this page</label>
+            <input type="checkbox" id="bulk-select-all" form="bulk-form" title="Select all on this page">
+          </th>
+          <th>Account</th>
+          <th>Status</th>
+          <th class="col-opt">Group</th>
+          <th class="col-opt">Last login</th>
+          <th class="col-opt">Last activity</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in accounts %}
+        {% set is_open = a.id in open_ids %}
+        <tr class="account-row" data-account-id="{{ a.id }}" data-status="{{ a.status }}" data-open="{{ 1 if is_open else 0 }}">
+          <td class="col-check">
+            <input type="checkbox" class="row-check" name="ids" value="{{ a.id }}" form="bulk-form" aria-label="Select {{ a.email }}">
+          </td>
+          <td>
+            <div class="row" style="gap: 9px; flex-wrap: nowrap">
+              {{ avatar(a, 'avatar-sm') }}
+              <div class="cell-stack">
+                <a class="account-email" href="/accounts/{{ a.id }}" title="{{ a.email }}">{{ a.email }}</a>
+                {% if a.display_name %}<span class="account-name">{{ a.display_name }}</span>{% endif %}
+              </div>
+              {% if a.favorite %}<span class="account-fav" title="Favorite" aria-label="Favorite">{{ icon('star', 15, 'icon-star-fill') }}</span>{% endif %}
+            </div>
+          </td>
+          <td>
+            <div class="row" style="gap: 5px">
+              {{ status_badge(a) }}
+              {% if is_open %}<span class="chip chip-live" title="Browser context running">Browser open</span>{% endif %}
+            </div>
+          </td>
+          <td class="col-opt">{{ group_tag(a) }}</td>
+          <td class="cells-time col-opt" title="{{ a.last_login_at|dt }}">{{ a.last_login_at|dt }}</td>
+          <td class="cells-time col-opt" title="{{ a.last_activity_at|dt }}">{{ a.last_activity_at|dt }}</td>
+          <td class="cell-actions">
+            <div class="row" style="gap: 5px; flex-wrap: nowrap">
+              {{ open_button(a, self_url) }}
+              <a class="btn btn-sm" href="/accounts/{{ a.id }}/edit" title="Edit account">{{ icon('pencil', 14) }} Edit</a>
+              <a class="btn btn-sm btn-ghost" href="/accounts/{{ a.id }}" title="Account details">Details</a>
+              {{ account_menu(a, self_url) }}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-foot">Showing {{ accounts|length }} of {{ total }} account{{ '' if total == 1 else 's' }}</div>
+</section>
+{% else %}
+{% if accounts|length > 1 %}
+<p class="row small muted"><input type="checkbox" id="bulk-select-all" form="bulk-form" aria-label="Select all accounts on this page"><label for="bulk-select-all">Select all on this page ({{ accounts|length }})</label></p>
+{% endif %}
+<section id="accounts-list" class="cards-grid" aria-label="Accounts">
+  {% for a in accounts %}
+  {% include "partials/account_card.html" %}
+  {% endfor %}
+</section>
+{% endif %}
+
+{% if pages > 1 %}
+{% include "partials/pagination.html" %}
+{% endif %}
+{% else %}
+<section class="card">
+  <div class="empty">
+    <span class="empty-icon">{{ icon('inbox', 24) }}</span>
+    <span class="empty-title">No accounts match your filters</span>
+    <span class="empty-text">{% if q or status or group_id %}Try a different search or clear the filters.{% else %}Add your first @atomicmail.io account, or import a list of them.{% endif %}</span>
+    <div class="empty-actions">
+      <a class="btn btn-primary btn-sm" href="/accounts/new">{{ icon('plus', 14) }} Add account</a>
+      <a class="btn btn-sm" href="/accounts" data-clear>Clear filters</a>
+      <a class="btn btn-sm btn-ghost" href="/import">{{ icon('upload', 14) }} Import accounts</a>
+    </div>
+  </div>
+</section>
+{% endif %}
+</div>

@@ -1,0 +1,33 @@
+{# Grid card for one account. Expects: a, open_ids, self_url (current list URL incl. query). #}
+{% from "partials/icons.html" import icon %}
+{% from "partials/account_macros.html" import status_badge, group_tag, avatar, open_button, account_menu with context %}
+{% set is_open = a.id in open_ids %}
+<article class="account-card{% if is_open %} is-open{% endif %}" data-account-id="{{ a.id }}" data-status="{{ a.status }}" data-open="{{ 1 if is_open else 0 }}">
+  <div class="account-top">
+    <input type="checkbox" class="row-check" name="ids" value="{{ a.id }}" form="bulk-form" aria-label="Select {{ a.email }}">
+    <a href="/accounts/{{ a.id }}" class="avatar-link" tabindex="-1" aria-hidden="true">{{ avatar(a) }}</a>
+    <div class="account-id">
+      <a class="account-email" href="/accounts/{{ a.id }}" title="{{ a.email }}">{{ a.email }}</a>
+      {% if a.display_name %}<span class="account-name" title="{{ a.display_name }}">{{ a.display_name }}</span>{% endif %}
+    </div>
+    {% if a.favorite %}<span class="account-fav" title="Favorite" aria-label="Favorite">{{ icon('star', 16, 'icon-star-fill') }}</span>{% endif %}
+  </div>
+
+  <div class="account-badges">
+    {{ status_badge(a) }}
+    {% if is_open %}<span class="chip chip-live" title="A browser context is running for this account">Browser open</span>{% endif %}
+    {{ group_tag(a) }}
+  </div>
+
+  <dl class="account-meta">
+    <div><dt>Last login</dt><dd title="{{ a.last_login_at|dt }}">{{ a.last_login_at|dt }}</dd></div>
+    <div><dt>Last activity</dt><dd title="{{ a.last_activity_at|dt }}">{{ a.last_activity_at|dt }}</dd></div>
+  </dl>
+
+  <div class="account-actions">
+    {{ open_button(a, self_url) }}
+    <a class="btn btn-sm" href="/accounts/{{ a.id }}/edit" title="Edit account">{{ icon('pencil', 14) }} Edit</a>
+    <a class="btn btn-sm btn-ghost" href="/accounts/{{ a.id }}" title="Account details">Details</a>
+    <span class="actions-end">{{ account_menu(a, self_url) }}</span>
+  </div>
+</article>

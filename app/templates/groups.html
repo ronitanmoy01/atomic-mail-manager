@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+
+{% block title %}Account Groups{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ icon('folder', 22) }} Account Groups</h1>
+    <p class="sub">Group your mailboxes to filter them quickly and pick a colour for each.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/accounts">{{ icon('users', 16) }} All accounts</a>
+  </div>
+</div>
+
+<div class="grid-main-side">
+  <section class="card card-flush" aria-labelledby="groups-list-title">
+    <div class="card-head" style="padding-bottom: 10px">
+      <h2 id="groups-list-title">{{ icon('folder-open', 17) }} Your groups</h2>
+      <span class="count-pill">{{ groups|length }} group{{ '' if groups|length == 1 else 's' }}</span>
+    </div>
+    {% if groups %}
+    <div class="card-pad" style="padding-top: 0">
+      {% for g, n in groups %}
+      <div class="group-row">
+        <form method="post" action="/groups/{{ g.id }}/rename" class="group-rename">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input class="input input-sm" type="color" name="color" value="{{ g.color }}" aria-label="Colour for {{ g.name }}" title="Group colour">
+          <input class="input input-sm" type="text" name="name" value="{{ g.name }}" required maxlength="80" aria-label="Name for group {{ g.name }}" autocomplete="off">
+          <button type="submit" class="btn btn-sm" title="Save the new name and colour">{{ icon('save', 14) }} Save</button>
+        </form>
+        <span class="badge badge-no-dot group-count" title="{{ n }} account{{ '' if n == 1 else 's' }} in this group">{{ n }} account{{ '' if n == 1 else 's' }}</span>
+        <div class="group-links">
+          <a class="btn btn-sm btn-ghost" href="/accounts?group_id={{ g.id }}" title="Show the accounts in {{ g.name }}">View accounts {{ icon('arrow-right', 13) }}</a>
+          <form method="post" action="/groups/{{ g.id }}/delete" data-confirm="Delete group '{{ g.name }}'? Its accounts are kept and become ungrouped.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-sm btn-danger-ghost" title="Delete group {{ g.name }}" aria-label="Delete group {{ g.name }}">{{ icon('trash-2', 14) }} Delete</button>
+          </form>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <div class="empty">
+      <span class="empty-icon">{{ icon('folder', 24) }}</span>
+      <span class="empty-title">No groups yet</span>
+      <span class="empty-text">Create your first group with the form on the right. Accounts without a group stay ungrouped.</span>
+    </div>
+    {% endif %}
+  </section>
+
+  <div class="stack">
+    <section class="card" aria-labelledby="group-new-title">
+      <div class="card-head"><h2 id="group-new-title">{{ icon('folder-plus', 17) }} New group</h2></div>
+      <form method="post" action="/groups">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label class="field-label" for="group-name">Group name</label>
+          <input class="input" type="text" id="group-name" name="name" placeholder="e.g. Work" required maxlength="80" autocomplete="off">
+          <span class="field-hint">Up to 80 characters. Names are unique (case-insensitive).</span>
+        </div>
+        <div class="field mt-3">
+          <label class="field-label" for="group-color">Colour</label>
+          <div class="row">
+            <input class="input" type="color" id="group-color" name="color" value="#6366f1" aria-describedby="group-color-hint">
+            <span class="field-hint" id="group-color-hint">Used for the dot on account cards and the avatar tint.</span>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">{{ icon('plus', 16) }} Create group</button>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="ungrouped-title">
+      <div class="card-head"><h2 id="ungrouped-title">{{ icon('users', 17) }} Ungrouped</h2></div>
+      <p class="muted" style="font-size: 13px"><strong style="color: var(--text)">{{ ungrouped_count }}</strong> account{{ '' if ungrouped_count == 1 else 's' }} not in any group.</p>
+      <p class="mt-2"><a class="small" href="/accounts">View all accounts {{ icon('arrow-right', 13) }}</a></p>
+    </section>
+
+    <section class="card">
+      <div class="row" style="flex-wrap: nowrap; align-items: flex-start">
+        <span class="kpi-icon tone-info">{{ icon('info', 17) }}</span>
+        <p class="small muted">Deleting a group never deletes accounts. They simply become ungrouped and can be moved to another group at any time from the account edit form or the bulk toolbar on the accounts page.</p>
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}

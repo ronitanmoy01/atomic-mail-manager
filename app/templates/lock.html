@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en"{% if theme in ('light', 'dark') %} data-theme="{{ theme }}"{% endif %}>
+<head>
+  <meta charset="utf-8">
+  <meta name="csrf-token" content="{{ csrf_token }}">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <title>{{ app_name }} · Dashboard locked</title>
+  <link rel="stylesheet" href="/static/css/app.css?v={{ static_version('css/app.css') }}">
+</head>
+<body class="lock-page">
+  <button type="button" id="theme-toggle" class="btn btn-icon btn-ghost theme-toggle lock-theme-toggle" aria-label="Toggle light or dark theme" aria-pressed="false" title="Toggle theme">
+    <svg class="icon icon-sun" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
+    <svg class="icon icon-moon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+  </button>
+
+  <main class="lock-wrap">
+    <section class="card lock-card" aria-labelledby="lock-title">
+      <div class="lock-logo" aria-hidden="true">
+        <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+      </div>
+      <p class="lock-app">{{ app_name }}</p>
+      <h1 id="lock-title" class="lock-title">Dashboard locked</h1>
+
+      {% if error %}
+      <div class="alert alert-error" role="alert">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
+        <span>{{ error }}</span>
+      </div>
+      {% endif %}
+
+      {% if pin_set %}
+      <form method="post" action="/lock" class="lock-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label class="field-label" for="lock-pin">PIN</label>
+          <input class="input lock-pin" type="password" id="lock-pin" name="pin" inputmode="numeric" autocomplete="off" autofocus required aria-label="PIN">
+        </div>
+        <button type="submit" class="btn btn-primary btn-block">Unlock</button>
+      </form>
+      <p class="lock-note">The PIN is not recoverable. If you forgot it, delete <code>security.json</code>{% if data_dir %} in <code>{{ data_dir }}</code>{% else %} in the data directory{% endif %} to remove the lock.</p>
+      {% else %}
+      <p class="lock-note">No PIN is set. Continue to the dashboard.</p>
+      <a class="btn btn-primary btn-block" href="/">Open dashboard</a>
+      {% endif %}
+
+      <p class="lock-foot">
+        <a href="/about">About {{ app_name }}</a>
+        {% if app_version %}<span aria-hidden="true">·</span> <span>v{{ app_version }}</span>{% endif %}
+      </p>
+    </section>
+  </main>
+
+  <script src="/static/js/app.js?v={{ static_version('js/app.js') }}" defer></script>
+</body>
+</html>

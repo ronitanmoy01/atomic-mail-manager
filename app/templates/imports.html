@@ -1,0 +1,185 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+
+{% block title %}Import Accounts{% endblock %}
+
+{% block content %}
+{% set action_labels = {
+  'new': 'New',
+  'exists': 'Already saved',
+  'duplicate': 'Duplicate',
+  'invalid': 'Invalid',
+} %}
+
+<div class="page-head">
+  <div>
+    <h1>{{ icon('upload', 22) }} Import Accounts</h1>
+    <p class="sub">Bulk-add accounts with their stored passwords from CSV, TXT or JSON files.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/export">{{ icon('download', 16) }} Export accounts</a>
+    <a class="btn btn-primary" href="/accounts/new">{{ icon('plus', 16) }} Add one account</a>
+  </div>
+</div>
+
+{% if error %}
+<div class="alert alert-error" role="alert">
+  {{ icon('alert-circle', 17) }}
+  <div><strong>Import preview failed.</strong> {{ error }}</div>
+</div>
+{% endif %}
+
+<div class="grid-main-side">
+  <div class="stack">
+    <section class="card" aria-labelledby="imp-accounts-title">
+      <div class="card-head">
+        <h2 id="imp-accounts-title">{{ icon('upload', 17) }} Import accounts</h2>
+        <span class="chip">CSV, TXT or JSON</span>
+      </div>
+      <p class="small muted" style="margin-bottom: 12px">
+        Import a list of <code>@atomicmail.io</code> accounts, optionally with a password per account. For TXT, one account per line: <code>email</code>, whitespace, <code>password</code>, then anything else (ignored). Nothing is saved until you review the preview and confirm. Existing accounts with the same email are skipped, never overwritten.
+      </p>
+      <form method="post" action="/import/accounts" enctype="multipart/form-data" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="form-grid">
+          <div class="field">
+            <label class="field-label" for="acc-file">File (.csv, .txt or .json)</label>
+            <input class="input" type="file" id="acc-file" name="file" accept=".csv,.txt,.json,text/csv,text/plain,application/json" autocomplete="off">
+            <span class="field-hint">UTF-8 encoded, up to 2 MB / 5000 rows. Choose a local file you trust.</span>
+          </div>
+          <div class="field span-2">
+            <label class="field-label" for="acc-content">Or paste CSV / TXT / JSON</label>
+            <textarea class="textarea" id="acc-content" name="content" rows="5" spellcheck="false" autocomplete="off" autocapitalize="off" placeholder="account1@atomicmail.io example-password&#10;account2@atomicmail.io example-password2&#10;email,display_name,group&#10;account3@atomicmail.io,Primary,Personal" aria-describedby="acc-content-hint"></textarea>
+            <span class="field-hint" id="acc-content-hint">Used only when no file is chosen. The file input takes priority. Pasted content stays in this browser tab and is sent once to the local AMM server.</span>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">{{ icon('eye', 16) }} Preview import</button>
+          <span class="small muted">You will see every row and what will happen to it before anything is written. Passwords are never shown in the preview.</span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" aria-labelledby="imp-accounts-format-title">
+      <div class="card-head"><h2 id="imp-accounts-format-title">{{ icon('file-text', 17) }} Expected format</h2></div>
+      <p class="small muted" style="margin-bottom: 8px">TXT: one account per line — <code>email</code>, whitespace, <code>password</code>, then optionally more words. Anything after the password on a line is <strong>ignored</strong>: never stored, shown or logged. The values below are placeholders, not real credentials.</p>
+<pre class="code" aria-label="Example TXT with dummy passwords">account1@atomicmail.io example-password
+account2@atomicmail.io example-password2</pre>
+      <p class="small muted mt-3" style="margin-bottom: 8px">CSV with a header row — <code>email</code> is required, the rest are optional. Recognised columns: <code>email</code>, <code>password</code>, <code>display_name</code> (or <code>name</code>), <code>group</code>, <code>description</code>, <code>notes</code>, <code>favorite</code>.</p>
+<pre class="code" aria-label="Example CSV with a dummy password">email,password,display_name,group,favorite
+account1@atomicmail.io,example-password,Primary mailbox,Personal,true
+account2@atomicmail.io,,Testing account,Testing,false</pre>
+      <p class="small muted mt-3" style="margin-bottom: 8px">JSON: a list of objects (or an object with an <code>accounts</code> list) using the same keys, or a list of <code>"email password …"</code> strings.</p>
+<pre class="code" aria-label="Example JSON with dummy passwords">[
+  {"email": "account1@atomicmail.io", "password": "example-password", "group": "Personal", "favorite": true},
+  {"email": "account2@atomicmail.io", "display_name": "Testing account", "notes": "fictional example"}
+]</pre>
+      <p class="small muted mt-3">Groups named in the file are created automatically if they do not exist yet. Rows with an invalid address, a duplicate email in the file or over-long fields are flagged and skipped.</p>
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card" aria-labelledby="imp-accounts-rules-title">
+      <div class="card-head"><h2 id="imp-accounts-rules-title">{{ icon('shield-check', 17) }} What happens on confirm</h2></div>
+      <ul class="steps">
+        <li><strong>New</strong> rows are added as enabled accounts, each getting its own browser profile slot.</li>
+        <li>A <strong>password</strong> on a new row is written to the encrypted credential vault and linked to that account. It is never shown in the preview, the database or the activity log.</li>
+        <li>After the import, AMM starts <strong>Auto sign in</strong> for the new accounts that got a password. CAPTCHA / MFA still pause for you in the browser window; results are shown on the Sessions page.</li>
+        <li><strong>Already saved</strong> rows are skipped — existing details and any stored password are never overwritten by an import.</li>
+        <li><strong>Duplicate</strong> rows repeat an email that appears earlier in the same file; only the first is used.</li>
+        <li><strong>Invalid</strong> rows have a bad email, an invalid group name or over-long text and are skipped, along with their password.</li>
+        <li>In TXT files and string lists, anything after the password on a line (for example extra words) is ignored and never stored, shown or logged.</li>
+      </ul>
+      <p class="small muted mt-3">To add or replace a password later, save it from the account page.</p>
+    </section>
+    <section class="card">
+      <div class="row" style="flex-wrap: nowrap; align-items: flex-start">
+        <span class="kpi-icon tone-warning">{{ icon('alert-triangle', 17) }}</span>
+        <p class="small muted">Do not put passwords, recovery seed phrases, recovery codes or other secrets in the <code>notes</code> or <code>description</code> columns: account metadata is exported as plain text. AMM never stores recovery seed phrases — leave them out of import files. Delete downloaded files and clear the clipboard after use.</p>
+      </div>
+    </section>
+  </div>
+</div>
+
+{% if preview %}
+{% set new_count = preview.counts.get('new', 0) %}
+{% set pw_count = preview.password_count %}
+<section class="card" aria-labelledby="preview-title">
+  <div class="card-head">
+    <div>
+      <h2 id="preview-title">{{ icon('eye', 17) }} Preview — nothing has been saved yet</h2>
+      <p class="card-sub">
+        Import preview · detected format: <strong>{{ preview.fmt|upper }}</strong> · {{ preview.rows|length }} row{{ '' if preview.rows|length == 1 else 's' }}
+      </p>
+    </div>
+    <a class="btn btn-sm btn-ghost" href="/import">Cancel preview</a>
+  </div>
+
+  <div class="count-chips" aria-label="Summary counts">
+    <span class="count-chip"><strong>{{ new_count }}</strong> new</span>
+    <span class="count-chip"><strong>{{ preview.counts.get('exists', 0) }}</strong> already saved</span>
+    <span class="count-chip"><strong>{{ preview.counts.get('duplicate', 0) }}</strong> duplicate</span>
+    <span class="count-chip"><strong>{{ preview.counts.get('invalid', 0) }}</strong> invalid</span>
+    <span class="count-chip"><strong>{{ pw_count }}</strong> with password</span>
+    <span class="count-chip"><strong>{{ preview.counts.get('total', 0) }}</strong> total rows</span>
+  </div>
+
+  {% if preview.new_groups %}
+  <div class="alert alert-info mt-3" role="note">
+    {{ icon('folder-plus', 17) }}
+    <div><strong>New groups to be created:</strong>
+      {% for g in preview.new_groups %}<span class="group-tag" style="margin-right: 8px"><span class="group-dot"></span><span class="group-name">{{ g }}</span></span>{% endfor %}
+    </div>
+  </div>
+  {% endif %}
+
+  {% if preview.rows %}
+  <div class="preview-table-wrap mt-3">
+    <div class="table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr><th>Row</th><th>Email</th><th>Display name</th><th>Group</th><th class="col-opt">Favorite</th><th>Action</th><th>Message</th></tr>
+        </thead>
+        <tbody>
+          {% for r in preview.rows %}
+          {% set act = r.get('action', 'invalid') %}
+          <tr>
+            <td class="cells-time">{{ r.get('row', '') }}</td>
+            <td class="cell-email" title="{{ r.get('email', '') }}">{{ r.get('email', '') or '—' }}</td>
+            <td class="cell-wrap">{{ r.get('display_name', '') or '—' }}</td>
+            <td>{% if r.get('group') %}<span class="group-tag"><span class="group-dot"></span><span class="group-name">{{ r.get('group') }}</span></span>{% else %}<span class="muted">—</span>{% endif %}</td>
+            <td class="col-opt">{% if r.get('favorite') %}<span class="account-fav" title="Favorite">{{ icon('star', 15, 'icon-star-fill') }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+            <td><span class="badge badge-no-dot action-{{ act }}">{{ action_labels.get(act, act|replace('_', ' ')|capitalize) }}</span></td>
+            <td class="cell-wrap">{{ r.get('message', '') or '—' }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  {% else %}
+  <p class="muted mt-3">No rows were found in this file.</p>
+  {% endif %}
+
+  <div class="form-actions">
+    {% if token %}
+    <form method="post" action="/import/accounts/confirm" class="inline-form" data-busy="Importing and signing in…">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="token" value="{{ token }}">
+      <button type="submit" class="btn btn-primary"{% if new_count == 0 %} disabled title="Nothing in this file can be imported"{% endif %}>
+        {{ icon('check', 16) }}
+        Import {{ new_count }} account{{ '' if new_count == 1 else 's' }}{% if pw_count %} and store {{ pw_count }} password{{ '' if pw_count == 1 else 's' }}{% endif %}
+      </button>
+    </form>
+    {% else %}
+    <button type="button" class="btn btn-primary" disabled title="The preview token is missing — upload the file again">{{ icon('check', 16) }} Confirm import</button>
+    {% endif %}
+    <a class="btn btn-ghost" href="/import">Cancel</a>
+    {% if new_count == 0 %}<span class="small muted">Nothing in this file can be imported — check the messages above and adjust the file.</span>{% endif %}
+  </div>
+  {% if pw_count %}
+  <p class="small muted mt-2">Passwords for the {{ pw_count }} new row{{ '' if pw_count == 1 else 's' }} will be stored in the encrypted vault when you confirm, then Auto sign in starts for those accounts. They are not shown here and cannot be viewed again afterwards.</p>
+  {% endif %}
+</section>
+{% endif %}
+{% endblock %}

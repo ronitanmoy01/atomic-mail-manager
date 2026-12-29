@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/account_macros.html" import status_badge, group_tag, avatar, open_button, account_menu with context %}
+{% set self_url = request.url.path ~ ('?' ~ request.url.query if request.url.query else '') %}
+
+{% block title %}{{ filter_title }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ icon('users', 22) }} <span id="accounts-title">{{ filter_title }}</span></h1>
+    <p class="sub"><span id="accounts-count">{{ count_text }}</span> · passwords are stored in the encrypted credential vault and are never displayed here.</p>
+  </div>
+  <div class="page-actions">
+    <div class="tabs" role="tablist" aria-label="View">
+      <a class="tab{% if view == 'grid' %} active{% endif %}" href="/accounts?{{ base_qs }}&view=grid"{% if view == 'grid' %} aria-current="page"{% endif %} title="Grid view">{{ icon('grid', 15) }} Grid</a>
+      <a class="tab{% if view == 'table' %} active{% endif %}" href="/accounts?{{ base_qs }}&view=table"{% if view == 'table' %} aria-current="page"{% endif %} title="Table view">{{ icon('table', 15) }} Table</a>
+    </div>
+    <a class="btn btn-primary" href="/accounts/new">{{ icon('plus', 16) }} Add account</a>
+  </div>
+</div>
+
+<form method="get" action="/accounts" class="filters" id="accounts-filters" role="search" aria-label="Filter accounts">
+  <div class="field field-q">
+    <label class="field-label" for="f-q">Search</label>
+    <input class="input" type="search" id="f-q" name="q" value="{{ q }}" placeholder="Search email, name, notes…" autocomplete="off">
+  </div>
+  <div class="field">
+    <label class="field-label" for="f-status">Status</label>
+    <select class="select" id="f-status" name="status">
+      {% for value, label in status_options %}
+      <option value="{{ value }}"{% if status == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field field-group">
+    <label class="field-label" for="f-group">Group</label>
+    <select class="select" id="f-group" name="group_id">
+      <option value="">All groups</option>
+      {% for g, n in groups %}
+      <option value="{{ g.id }}"{% if group_id == g.id %} selected{% endif %}>{{ g.name }} ({{ n }})</option>
+      {% endfor %}
+    </select>
+  </div>
+  <div class="field">
+    <label class="field-label" for="f-sort">Sort by</label>
+    <select class="select" id="f-sort" name="sort">
+      {% for value, label in sort_options %}
+      <option value="{{ value }}"{% if sort == value %} selected{% endif %}>{{ label }}</option>
+      {% endfor %}
+    </select>
+  </div>
+  <input type="hidden" name="view" value="{{ view }}">
+  <div class="filter-btns">
+    <a class="btn btn-ghost" href="/accounts" data-clear>Clear</a>
+  </div>
+</form>
+
+<form id="bulk-form" method="post" action="/accounts/bulk">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <div class="bulk-bar">
+    <div class="bulk-toolbar" id="bulk-toolbar" role="group" aria-label="Bulk actions">
+      <span class="bulk-count" id="bulk-count" aria-live="polite">0 selected</span>
+      <label class="sr-only" for="bulk-action">Bulk action</label>
+      <select class="select select-sm" id="bulk-action" name="action">
+        <option value="enable">Enable</option>
+        <option value="disable">Disable</option>
+        <option value="auto_login">Auto sign in with stored passwords</option>
+        <option value="favorite">Add to favorites</option>
+        <option value="unfavorite">Remove from favorites</option>
+        <option value="group">Move to group…</option>
+        <option value="ungroup">Remove from group</option>
+        <option value="export_csv">Export selected as CSV</option>
+        <option value="export_json">Export selected as JSON</option>
+        <option value="delete">Delete selected</option>
+      </select>
+      <label class="sr-only" for="bulk-group-select">Target group</label>
+      <select class="select select-sm bulk-group-select" id="bulk-group-select" name="group_id" hidden>
+        {% for g, n in groups %}
+        <option value="{{ g.id }}">{{ g.name }}</option>
+        {% endfor %}
+      </select>
+      <button type="submit" class="btn btn-primary btn-sm" id="bulk-apply" disabled>{{ icon('check', 14) }} Apply</button>
+      <span class="bulk-hint">Select accounts with the checkboxes, then choose an action.</span>
+    </div>
+  </div>
+</form>
+
+{% include "partials/accounts_results.html" %}
+
+<p class="small muted">Passwords are stored in the encrypted credential vault and are never displayed here.</p>
+{% endblock %}

@@ -1,0 +1,195 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/account_macros.html" import status_badge, group_tag, avatar, csrf with context %}
+
+{% block title %}Browser Sessions{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ icon('monitor', 22) }} Browser Sessions</h1>
+    <p class="sub">One isolated, persistent browser profile per account. {{ active|length }} of {{ max_active }} allowed context{{ '' if max_active == 1 else 's' }} running now.</p>
+  </div>
+  <div class="page-actions">
+    <form method="post" action="/sessions/sweep" class="inline-form">
+      {{ csrf() }}
+      <input type="hidden" name="next" value="/sessions">
+      <button type="submit" class="btn" title="Close contexts that have been idle longer than {{ timeout_min }} minutes">{{ icon('clock', 16) }} Close inactive now</button>
+    </form>
+    <form method="post" action="/sessions/close-all" class="inline-form" data-confirm="Close all {{ active|length }} running browser context(s)? Profiles are kept, so you stay signed in wherever the session is still valid.">
+      {{ csrf() }}
+      <input type="hidden" name="next" value="/sessions">
+      <button type="submit" class="btn btn-danger-ghost"{% if not active %} disabled title="No browser contexts are running"{% else %} title="Close every running browser context; profiles are kept"{% endif %}>{{ icon('square', 14) }} Close all contexts</button>
+    </form>
+  </div>
+</div>
+
+<div class="banner">
+  {{ icon('info', 18) }}
+  <div>
+    Each account uses its own persistent browser profile. Profiles are stored on disk and reused after restarts; browsers start lazily and at most <strong>{{ max_active }}</strong> run at once (least-recently-used is closed first). Contexts idle longer than <strong>{{ timeout_min }} min</strong> may be closed automatically; profiles are kept.
+  </div>
+</div>
+
+<section class="card card-flush" aria-labelledby="active-title">
+  <div class="card-head" style="padding-bottom: 12px">
+    <h2 id="active-title">{{ icon('monitor', 17) }} Active contexts</h2>
+    <span class="count-pill">{{ active|length }} / {{ max_active }} running</span>
+  </div>
+  {% if active %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Account</th>
+          <th class="col-opt">Profile</th>
+          <th>Opened</th>
+          <th class="col-opt">Last used</th>
+          <th class="col-opt">Current page</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for s in active %}
+        {% set a = s.account %}
+        <tr data-account-id="{{ a.id }}" data-status="{{ a.status }}" data-open="1">
+          <td>
+            <div class="row" style="gap: 9px; flex-wrap: nowrap">
+              {{ avatar(a, 'avatar-sm') }}
+              <div class="cell-stack">
+                <a class="account-email" href="/accounts/{{ a.id }}" title="{{ a.email }}">{{ a.email }}</a>
+                {% if a.display_name %}<span class="account-name">{{ a.display_name }}</span>{% endif %}
+              </div>
+            </div>
+          </td>
+          <td class="col-opt"><span class="mono small">{{ a.profile_id }}</span></td>
+          <td class="cells-time nowrap" title="{{ s.opened_at|dt_full }}">{{ s.opened_at|dt }}</td>
+          <td class="cells-time nowrap col-opt" title="{{ s.last_used|dt_full }}">{{ s.last_used|dt }}</td>
+          <td class="cell-wrap col-opt" style="max-width: 240px">
+            {% if s.url and (s.url.startswith('http://') or s.url.startswith('https://')) %}
+            <a href="{{ s.url }}" target="_blank" rel="noopener noreferrer" title="{{ s.url }}" style="display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom">{{ s.url }}</a>
+            {% elif s.url %}
+            <span class="small muted" title="{{ s.url }}">{{ s.url }}</span>
+            {% else %}
+            <span class="muted">—</span>
+            {% endif %}
+          </td>
+          <td class="cell-actions">
+            <div class="row" style="gap: 5px; flex-wrap: nowrap">
+              <a class="btn btn-sm btn-ghost" href="/accounts/{{ a.id }}" title="Open the account page">Open in view</a>
+              {% if s.has_credential %}
+              <form method="post" action="/sessions/{{ a.id }}/login" class="inline-form">
+                {{ csrf() }}
+                <input type="hidden" name="next" value="/sessions">
+                <button type="submit" class="btn btn-sm btn-primary" title="Type the stored email and password into the Atomic Mail sign-in form and press its buttons. CAPTCHA and MFA are never bypassed — AMM pauses for you.">{{ icon('log-in', 13) }} Auto sign in</button>
+              </form>
+              {% endif %}
+              <form method="post" action="/sessions/{{ a.id }}/close" class="inline-form">
+                {{ csrf() }}
+                <input type="hidden" name="next" value="/sessions">
+                <button type="submit" class="btn btn-sm" title="Close this browser context; its profile is kept">{{ icon('square', 13) }} Close</button>
+              </form>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty">
+    <span class="empty-icon">{{ icon('monitor', 24) }}</span>
+    <span class="empty-title">No browser contexts are running</span>
+    <span class="empty-text">Browsers start lazily — open an account below or from the accounts page, and the context will appear here.</span>
+    <div class="empty-actions">
+      <a class="btn btn-sm" href="/accounts">{{ icon('users', 14) }} Go to accounts</a>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+<section class="card card-flush" aria-labelledby="candidates-title">
+  <div class="card-head" style="padding-bottom: 12px">
+    <div>
+      <h2 id="candidates-title">{{ icon('users', 17) }} Enabled accounts</h2>
+      <p class="card-sub">{{ total_enabled }} enabled account{{ '' if total_enabled == 1 else 's' }}. Running contexts are listed first; disabled accounts cannot be opened until they are enabled.</p>
+    </div>
+    <a class="btn btn-sm btn-ghost" href="/accounts?status=disabled">Disabled accounts {{ icon('arrow-right', 13) }}</a>
+  </div>
+  {% if candidates %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr>
+          <th>Account</th>
+          <th class="col-opt">Group</th>
+          <th>Status</th>
+          <th>Context</th>
+          <th>Last activity</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in candidates %}
+        {% set running = a.id in running_ids %}
+        <tr data-account-id="{{ a.id }}" data-status="{{ a.status }}" data-open="{{ 1 if running else 0 }}">
+          <td>
+            <div class="row" style="gap: 9px; flex-wrap: nowrap">
+              {{ avatar(a, 'avatar-sm') }}
+              <div class="cell-stack">
+                <a class="account-email" href="/accounts/{{ a.id }}" title="{{ a.email }}">{{ a.email }}</a>
+                {% if a.display_name %}<span class="account-name">{{ a.display_name }}</span>{% endif %}
+              </div>
+            </div>
+          </td>
+          <td class="col-opt">{{ group_tag(a) }}</td>
+          <td>{{ status_badge(a) }}</td>
+          <td>
+            {% if running %}<span class="chip chip-live" title="A browser context is running for this account">Open</span>
+            {% else %}<span class="chip chip-muted" title="No browser context is running">Closed</span>{% endif %}
+          </td>
+          <td class="cells-time nowrap" title="{{ a.last_activity_at|dt }}">{{ a.last_activity_at|dt }}</td>
+          <td class="cell-actions">
+            <div class="row" style="gap: 5px; flex-wrap: nowrap">
+              {% if running %}
+              <form method="post" action="/sessions/{{ a.id }}/close" class="inline-form">
+                {{ csrf() }}
+                <input type="hidden" name="next" value="/sessions">
+                <button type="submit" class="btn btn-sm" title="Close the browser context for {{ a.email }}; the profile is kept">{{ icon('square', 13) }} Close</button>
+              </form>
+              {% else %}
+              <form method="post" action="/sessions/{{ a.id }}/open" class="inline-form">
+                {{ csrf() }}
+                <input type="hidden" name="next" value="/sessions">
+                <button type="submit" class="btn btn-sm btn-primary" title="Open {{ a.email }} in its isolated browser profile">{{ icon('play', 13) }} Open</button>
+              </form>
+              {% endif %}
+              <a class="btn btn-sm btn-ghost" href="/accounts/{{ a.id }}">Details</a>
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="table-foot">Showing all {{ candidates|length }} enabled account{{ '' if candidates|length == 1 else 's' }}.</div>
+  {% else %}
+  <div class="empty">
+    <span class="empty-icon">{{ icon('users', 24) }}</span>
+    <span class="empty-title">No enabled accounts</span>
+    <span class="empty-text">Add an account or enable a disabled one, then come back here to open its browser session.</span>
+    <div class="empty-actions">
+      <a class="btn btn-primary btn-sm" href="/accounts/new">{{ icon('plus', 14) }} Add account</a>
+      <a class="btn btn-sm" href="/accounts?status=disabled">View disabled accounts</a>
+    </div>
+  </div>
+  {% endif %}
+</section>
+
+<div class="banner banner-neutral">
+  {{ icon('shield', 18) }}
+  <div>
+    Atomic Mail may limit concurrent sessions per account or per network; if sign-in is blocked, close other contexts and try again — AMM does not attempt to circumvent such limits.
+  </div>
+</div>
+{% endblock %}

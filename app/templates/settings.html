@@ -1,0 +1,307 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+
+{% block title %}Settings{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ icon('settings', 22) }} Settings</h1>
+    <p class="sub">Application, browser, session, security and backup preferences. Everything is stored locally.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/about">{{ icon('info', 16) }} About AMM</a>
+  </div>
+</div>
+
+{% if error %}
+<div class="alert alert-error" role="alert">
+  {{ icon('alert-circle', 17) }}
+  <div><strong>Settings were not changed.</strong> {{ error }}</div>
+</div>
+{% endif %}
+
+<div class="grid-main-side">
+  <div class="stack">
+    <section class="card" aria-labelledby="settings-form-title">
+      <div class="card-head">
+        <h2 id="settings-form-title">{{ icon('settings', 17) }} Preferences</h2>
+        <span class="small muted">One form — changes apply when you press <strong>Save settings</strong>.</span>
+      </div>
+
+      <form method="post" action="/settings" novalidate>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+
+        <fieldset>
+          <legend>General</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field-label" for="app_name">Application name</label>
+              <input class="input" type="text" id="app_name" name="app_name" value="{{ settings.app_name }}" maxlength="80" required autocomplete="off">
+              <span class="field-hint">Shown in the sidebar, the page title and the lock screen.</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="theme">Theme</label>
+              <select class="select" id="theme" name="theme">
+                <option value="system"{% if settings.theme == 'system' %} selected{% endif %}>System (follow the OS)</option>
+                <option value="light"{% if settings.theme == 'light' %} selected{% endif %}>Light</option>
+                <option value="dark"{% if settings.theme == 'dark' %} selected{% endif %}>Dark</option>
+              </select>
+              <span class="field-hint">The topbar toggle only overrides this in your current browser for now.</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="default_view">Default accounts view</label>
+              <select class="select" id="default_view" name="default_view">
+                <option value="grid"{% if settings.default_view == 'grid' %} selected{% endif %}>Grid — cards (24 per page)</option>
+                <option value="table"{% if settings.default_view == 'table' %} selected{% endif %}>Table — rows (50 per page)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="field-label" for="default_group">Default group for new accounts</label>
+              <input class="input" type="text" id="default_group" name="default_group" value="{{ settings.default_group }}" maxlength="80" placeholder="e.g. Personal" autocomplete="off">
+              <span class="field-hint">Used when a new account is saved without a group chosen; the group is created if needed. Leave empty for none.</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="log_level">Log level</label>
+              <select class="select" id="log_level" name="log_level">
+                {% for lvl in ['DEBUG', 'INFO', 'WARNING', 'ERROR'] %}
+                <option value="{{ lvl }}"{% if settings.log_level == lvl %} selected{% endif %}>{{ lvl }}</option>
+                {% endfor %}
+              </select>
+              <span class="field-hint">Verbosity of the local diagnostic log files. <code>DEBUG</code> is for troubleshooting only.</span>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section">
+          <legend>Browser</legend>
+          <div class="form-grid">
+            <div class="field span-2">
+              <label class="field-label" for="browser_executable">Browser executable <span class="muted">(optional)</span></label>
+              <input class="input mono" type="text" id="browser_executable" name="browser_executable" value="{{ settings.browser_executable }}" placeholder="Leave empty to use Playwright's bundled Chromium" autocomplete="off" spellcheck="false" aria-describedby="browser_executable-hint">
+              <span class="field-hint" id="browser_executable-hint">
+                Full path to a Chromium-based browser, for example <code>C:\Program Files\Google\Chrome\Application\chrome.exe</code> (Windows), <code>/usr/bin/google-chrome</code> (Linux) or <code>/Applications/Google Chrome.app/Contents/MacOS/Google Chrome</code> (macOS). Leave empty to use Playwright's bundled Chromium, or an installed Chrome/Edge/Brave/Chromium if the bundled one is not installed.
+              </span>
+            </div>
+            <div class="field span-2">
+              <label class="check" for="browser_headless">
+                <input type="checkbox" id="browser_headless" name="browser_headless"{% if settings.browser_headless %} checked{% endif %}>
+                <span>Run browsers headless (no visible window)</span>
+              </label>
+              <span class="field-hint">Leave this off for normal use. Signing in, CAPTCHA and MFA need a visible browser window you can interact with.</span>
+            </div>
+            <div class="field span-2">
+              <label class="field-label" for="login_url">Atomic Mail login URL</label>
+              <input class="input mono" type="url" id="login_url" name="login_url" value="{{ settings.login_url }}" placeholder="https://atomicmail.io/app/auth/sign-in" required autocomplete="off" spellcheck="false" aria-describedby="login_url-hint">
+              <span class="field-hint" id="login_url-hint">Must start with <code>https://</code> or <code>http://</code>. Defaults to <code>https://atomicmail.io/app/auth/sign-in</code>. For atomicmail.io, Open always starts at the mailbox entry <code>https://atomicmail.io/app/mailbox/</code>: the site sends a valid session to the mailbox and everyone else to the sign-in page. Other hosts are opened at this URL as-is.</span>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section">
+          <legend>Browser sessions</legend>
+          <div class="form-grid">
+            <div class="field">
+              <label class="field-label" for="max_active_contexts">Maximum active contexts</label>
+              <input class="input" type="number" id="max_active_contexts" name="max_active_contexts" value="{{ settings.max_active_contexts }}" min="1" max="20" step="1" required inputmode="numeric">
+              <span class="field-hint">How many account browsers may run at once (1–20). When the limit is reached the least-recently-used context is closed first; its profile is kept.</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="session_inactivity_timeout_min">Inactivity timeout (minutes)</label>
+              <input class="input" type="number" id="session_inactivity_timeout_min" name="session_inactivity_timeout_min" value="{{ settings.session_inactivity_timeout_min }}" min="1" max="1440" step="1" required inputmode="numeric">
+              <span class="field-hint">Contexts idle longer than this may be closed automatically (1–1440). Profiles and sign-ins are kept.</span>
+            </div>
+            <div class="field">
+              <label class="field-label" for="lock_timeout_min">Auto-lock dashboard after (minutes)</label>
+              <input class="input" type="number" id="lock_timeout_min" name="lock_timeout_min" value="{{ settings.lock_timeout_min }}" min="0" max="1440" step="1" required inputmode="numeric">
+              <span class="field-hint">Idle minutes before the dashboard locks itself. <strong>0 = never</strong> (also disables lock on startup). Auto-lock only works while a PIN is set.</span>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="form-section">
+          <legend>Storage &amp; backups</legend>
+          <div class="form-grid">
+            <div class="field span-2">
+              <label class="field-label" for="backup_dir">Backup folder <span class="muted">(optional)</span></label>
+              <input class="input mono" type="text" id="backup_dir" name="backup_dir" value="{{ settings.backup_dir }}" placeholder="Leave empty to use {{ paths.backups }}" autocomplete="off" spellcheck="false" aria-describedby="backup_dir-hint">
+              <span class="field-hint" id="backup_dir-hint">Where encrypted backups are written and listed from. Leave empty for the default folder inside the data directory. The folder is created when the first backup is made.</span>
+            </div>
+          </div>
+        </fieldset>
+
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">{{ icon('save', 16) }} Save settings</button>
+          <a class="btn btn-ghost" href="/settings">Reset form</a>
+          <span class="small muted">Invalid values are rejected and nothing is saved.</span>
+        </div>
+      </form>
+    </section>
+
+    <section class="card" id="security" aria-labelledby="pin-title">
+      <div class="card-head">
+        <h2 id="pin-title">{{ icon('lock', 17) }} Dashboard PIN lock</h2>
+        {% if pin_set %}<span class="badge badge-logged-in">PIN is set</span>{% else %}<span class="badge badge-not-logged-in">No PIN set</span>{% endif %}
+      </div>
+
+      <div class="alert alert-warning" role="note" style="margin-bottom: 14px">
+        {{ icon('alert-triangle', 17) }}
+        <div>The PIN is <strong>not recoverable</strong>. If you forget it, delete <code>security.json</code> in the data directory shown on the right and restart AMM to remove the lock.</div>
+      </div>
+
+      <form method="post" action="/settings/pin" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="form-grid">
+          {% if pin_set %}
+          <div class="field span-2">
+            <label class="field-label" for="current_pin">Current PIN</label>
+            <input class="input" type="password" id="current_pin" name="current_pin" inputmode="numeric" autocomplete="off" required aria-describedby="current_pin-hint">
+            <span class="field-hint" id="current_pin-hint">Required before changing or removing an existing PIN.</span>
+          </div>
+          {% endif %}
+          <div class="field">
+            <label class="field-label" for="new_pin">New PIN <span class="muted">(leave empty to remove the lock)</span></label>
+            <input class="input" type="password" id="new_pin" name="new_pin" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="off" aria-describedby="new_pin-hint">
+            <span class="field-hint" id="new_pin-hint">4 to 12 digits.</span>
+          </div>
+          <div class="field">
+            <label class="field-label" for="confirm_pin">Confirm new PIN</label>
+            <input class="input" type="password" id="confirm_pin" name="confirm_pin" inputmode="numeric" pattern="[0-9]{4,12}" minlength="4" maxlength="12" autocomplete="off">
+            <span class="field-hint">Type the new PIN again.</span>
+          </div>
+        </div>
+        <p class="small muted mt-3">With a PIN set the dashboard locks on startup and after {{ settings.lock_timeout_min }} minutes of inactivity.{% if settings.lock_timeout_min == 0 %} Auto-lock on inactivity is currently <strong>off</strong> (set “Auto-lock dashboard after” above to 0&ndash;1440 minutes and save).{% endif %}</p>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">{{ icon('key-round', 16) }} Save PIN</button>
+          {% if pin_set %}
+          <span class="small muted">To remove the lock, enter your current PIN, leave the new PIN empty and choose Save PIN.</span>
+          {% endif %}
+        </div>
+      </form>
+
+      <hr>
+      <div class="row-between">
+        <div>
+          <strong style="font-size: 13px">Lock the dashboard now</strong>
+          <p class="small muted">Locks immediately and asks for the PIN on this browser. With no PIN set the lock screen only shows an unlock button.</p>
+        </div>
+        <form method="post" action="/settings/lock" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="btn">{{ icon('lock', 15) }} Lock dashboard now</button>
+        </form>
+      </div>
+    </section>
+
+    <section class="card" id="backups" aria-labelledby="backups-title">
+      <div class="card-head">
+        <h2 id="backups-title">{{ icon('archive', 17) }} Encrypted backups</h2>
+        <span class="count-pill">{{ backups|length }} backup{{ '' if backups|length == 1 else 's' }}</span>
+      </div>
+
+      <p class="small muted" style="margin-bottom: 12px">Backups contain your accounts, groups and stored credentials in encrypted form. Each backup is encrypted with the same <code>master.key</code> as the credential vault, so it can only be decrypted with your data directory.</p>
+
+      <div class="grid-2">
+        <div>
+          <h3 style="margin-bottom: 8px">{{ icon('save', 15) }} Create a backup</h3>
+          <p class="small muted" style="margin-bottom: 10px">Writes a new <code>.ammbak</code> file to <span class="mono small">{{ paths.backups }}</span>.</p>
+          <form method="post" action="/settings/backup" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit" class="btn btn-primary">{{ icon('archive', 16) }} Create encrypted backup</button>
+          </form>
+        </div>
+        <div>
+          <h3 style="margin-bottom: 8px">{{ icon('rotate-ccw', 15) }} Restore from a backup</h3>
+          <form method="post" action="/settings/restore" enctype="multipart/form-data" data-confirm="Restore accounts and credentials from this backup? Existing accounts with the same email are skipped.">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <div class="field">
+              <label class="field-label" for="restore-file">Backup file (.ammbak)</label>
+              <input class="input" type="file" id="restore-file" name="file" accept=".ammbak,.json" required>
+              <span class="field-hint">Up to 20 MB. Existing emails are skipped; nothing is overwritten or deleted.</span>
+            </div>
+            <div class="form-actions" style="margin-top: 10px">
+              <button type="submit" class="btn">{{ icon('rotate-ccw', 16) }} Restore backup</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div class="form-section">
+        <h3 style="margin-bottom: 10px">{{ icon('history', 15) }} Existing backups</h3>
+        {% if backups %}
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr><th>File name</th><th>Size</th><th class="col-opt">Modified</th><th>Actions</th></tr>
+            </thead>
+            <tbody>
+              {% for b in backups %}
+              <tr>
+                <td class="cell-strong cell-wrap"><span class="mono">{{ b.name }}</span></td>
+                <td class="cells-time nowrap" title="{{ b.size|bytesize }}">{{ (b.size / 1024)|round(1) }} KB</td>
+                <td class="cells-time nowrap col-opt" title="{{ b.modified|dt_full }}">{{ b.modified|dt }}</td>
+                <td class="cell-actions">
+                  <form method="post" action="/settings/backups/delete" class="inline-form" data-confirm="Delete backup {{ b.name }}? This cannot be undone.">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+                    <input type="hidden" name="name" value="{{ b.name }}">
+                    <button type="submit" class="btn btn-sm btn-danger-ghost" title="Delete backup {{ b.name }}">{{ icon('trash-2', 14) }} Delete</button>
+                  </form>
+                </td>
+              </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p class="small muted mt-2">Backups are listed from <span class="mono">{{ paths.backups }}</span>. AMM keeps them until you delete them.</p>
+        {% else %}
+        <div class="empty">
+          <span class="empty-icon">{{ icon('archive', 24) }}</span>
+          <span class="empty-title">No backups yet</span>
+          <span class="empty-text">Create an encrypted backup to keep a restorable copy of your accounts and stored credentials in <span class="mono small">{{ paths.backups }}</span>.</span>
+          <div class="empty-actions">
+            <form method="post" action="/settings/backup" class="inline-form">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+              <button type="submit" class="btn btn-primary btn-sm">{{ icon('archive', 14) }} Create encrypted backup</button>
+            </form>
+          </div>
+        </div>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card" aria-labelledby="paths-title">
+      <div class="card-head"><h2 id="paths-title">{{ icon('hard-drive', 17) }} Where data lives</h2></div>
+      <ul class="info-list">
+        <li><span class="info-label">Data directory</span><span class="info-value">{{ paths.data_dir }}</span></li>
+        <li><span class="info-label">Database</span><span class="info-value">{{ paths.db }}</span></li>
+        <li><span class="info-label">Browser profiles</span><span class="info-value">{{ paths.profiles }}</span></li>
+        <li><span class="info-label">Backups</span><span class="info-value">{{ paths.backups }}</span></li>
+        <li><span class="info-label">Credential vault</span><span class="info-value">{{ paths.vault }}</span></li>
+      </ul>
+      <p class="small muted mt-3">All paths are on this machine. The data directory defaults to <code>~/.config/atomic-mail-manager</code> on Windows, Linux and macOS; set <code>AMM_DATA_DIR</code> to move it.</p>
+    </section>
+
+    <section class="card" aria-labelledby="pin-note-title">
+      <div class="card-head"><h2 id="pin-note-title">{{ icon('shield-check', 17) }} Security notes</h2></div>
+      <ul class="steps">
+        <li>AMM listens on <code>127.0.0.1</code> only — nothing is reachable from your network.</li>
+        <li>Passwords live in the encrypted credential vault, never in the database or this page.</li>
+        <li>The PIN lock keeps people at your keyboard out of the dashboard; it is not disk encryption.</li>
+        <li>Backups and the credential vault are encrypted with <code>master.key</code>; on Windows it is wrapped with DPAPI for your Windows user, elsewhere it is a user-only file. Without your data directory they cannot be decrypted.</li>
+        <li>Sign-in happens on the official Atomic Mail website in a visible browser window; AMM never fills in CAPTCHA, MFA or anti-bot checks.</li>
+      </ul>
+    </section>
+
+    <section class="card" aria-labelledby="paths-help-title">
+      <div class="card-head"><h2 id="paths-help-title">{{ icon('info', 17) }} Good to know</h2></div>
+      <ul class="steps">
+        <li>Saving settings in the form on the left never touches your accounts, groups or browser profiles.</li>
+        <li>Lowering <strong>Maximum active contexts</strong> below the number currently running closes the least-recently-used browsers first.</li>
+        <li>The login URL is only used as the entry point for non-atomicmail.io hosts. For atomicmail.io, Open always starts at <code>https://atomicmail.io/app/mailbox/</code> and lets the site route to the mailbox or to the sign-in page, so a valid session is never shown the sign-in page.</li>
+        <li>Changing the theme here changes the default for new browsers; the topbar toggle overrides it for you right now.</li>
+      </ul>
+    </section>
+  </div>
+</div>
+{% endblock %}

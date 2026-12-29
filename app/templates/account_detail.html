@@ -1,0 +1,228 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/account_macros.html" import status_badge, group_tag, avatar with context %}
+
+{% block title %}{{ account.email }}{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>{{ icon('mail', 22) }} {{ account.email }}</h1>
+    <p class="sub">Account details, browser session controls and stored credential.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-ghost" href="/accounts">{{ icon('arrow-left', 16) }} All accounts</a>
+    <a class="btn" href="/accounts/{{ account.id }}/edit">{{ icon('pencil', 16) }} Edit</a>
+    <a class="btn" href="/logs?account_id={{ account.id }}">{{ icon('scroll-text', 16) }} Activity</a>
+  </div>
+</div>
+
+<section class="card" aria-labelledby="detail-title">
+  <div class="detail-hero" data-account-id="{{ account.id }}" data-status="{{ account.status }}" data-open="{{ 1 if is_open else 0 }}">
+    {{ avatar(account, 'avatar-lg') }}
+    <div class="detail-main">
+      <h2 id="detail-title" class="detail-email">{{ account.email }}</h2>
+      {% if account.display_name %}<p class="muted">{{ account.display_name }}</p>{% endif %}
+      <div class="account-badges">
+        {{ status_badge(account) }}
+        {% if is_open %}<span class="chip chip-live" title="A browser context is running for this account">Browser open</span>{% else %}<span class="chip chip-muted">Browser closed</span>{% endif %}
+        {% if account.favorite %}<span class="chip chip-primary" title="Marked as favorite">{{ icon('star', 12, 'icon-star-fill') }} Favorite</span>{% endif %}
+        {% if not account.enabled %}<span class="badge badge-disabled" title="Disabled accounts cannot open a browser session">Disabled</span>{% endif %}
+        {{ group_tag(account) }}
+      </div>
+      {% if account.status_detail %}<p class="small muted">{{ account.status_detail }}</p>{% endif %}
+    </div>
+  </div>
+
+  <div class="detail-actions" role="group" aria-label="Browser session actions">
+    {% if account.enabled %}
+    <form method="post" action="/sessions/{{ account.id }}/open">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="/accounts/{{ account.id }}">
+      <button type="submit" class="btn btn-primary" title="Open the Atomic Mail site in this account's isolated browser profile">{{ icon('play', 15) }} Open mailbox</button>
+    </form>
+    {% else %}
+    <button type="button" class="btn btn-primary" disabled title="Enable the account first">{{ icon('play', 15) }} Open mailbox</button>
+    {% endif %}
+
+    {% if is_open and has_credential %}
+    <form method="post" action="/sessions/{{ account.id }}/login">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="/accounts/{{ account.id }}">
+      <button type="submit" class="btn btn-primary" title="Type the stored email and password into the Atomic Mail sign-in form and press its buttons. CAPTCHA and MFA are never bypassed — AMM pauses for you.">{{ icon('log-in', 15) }} Auto sign in</button>
+    </form>
+    <form method="post" action="/sessions/{{ account.id }}/fill">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="/accounts/{{ account.id }}">
+      <button type="submit" class="btn" title="Type the stored email and password into the login form in the open browser window">{{ icon('key-round', 15) }} Fill login form from stored credential</button>
+    </form>
+    {% else %}
+    <button type="button" class="btn btn-primary" disabled title="{% if not is_open %}Open the mailbox browser first{% else %}No stored credential — save a password below first{% endif %}">{{ icon('log-in', 15) }} Auto sign in</button>
+    <button type="button" class="btn" disabled title="{% if not is_open %}Open the mailbox browser first{% else %}No stored credential — save a password below first{% endif %}">{{ icon('key-round', 15) }} Fill login form from stored credential</button>
+    {% endif %}
+
+    {% if is_open %}
+    <form method="post" action="/sessions/{{ account.id }}/check">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="/accounts/{{ account.id }}">
+      <button type="submit" class="btn" title="Inspect the open browser page and update the account status">{{ icon('refresh-cw', 15) }} Check status</button>
+    </form>
+    <form method="post" action="/sessions/{{ account.id }}/close">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="/accounts/{{ account.id }}">
+      <button type="submit" class="btn" title="Close the browser context; the profile and its cookies are kept">{{ icon('square', 14) }} Close browser session</button>
+    </form>
+    {% else %}
+    <button type="button" class="btn" disabled title="No browser session is open for this account">{{ icon('refresh-cw', 15) }} Check status</button>
+    <button type="button" class="btn" disabled title="No browser session is open for this account">{{ icon('square', 14) }} Close browser session</button>
+    {% endif %}
+
+    {% if is_open %}
+    <button type="button" class="btn btn-danger-ghost" disabled title="Close the browser session before resetting its profile">{{ icon('rotate-ccw', 15) }} Reset browser profile</button>
+    {% else %}
+    <form method="post" action="/sessions/{{ account.id }}/reset" data-confirm="Reset the browser profile for {{ account.email }}? Its cookies and local storage will be deleted and you will have to sign in again.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="/accounts/{{ account.id }}">
+      <button type="submit" class="btn btn-danger-ghost" title="Delete this account's browser profile; you will need to sign in again">{{ icon('rotate-ccw', 15) }} Reset browser profile</button>
+    </form>
+    {% endif %}
+
+    <form method="post" action="/accounts/{{ account.id }}/delete" data-confirm="Delete {{ account.email }}? Its browser profile and stored credential will also be removed." style="margin-left: auto">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="next" value="/accounts">
+      <button type="submit" class="btn btn-danger-ghost" title="Delete this account, its browser profile and its stored credential">{{ icon('trash-2', 15) }} Delete account</button>
+    </form>
+  </div>
+</section>
+
+<div class="grid-main-side">
+  <div class="stack">
+    <section class="card" aria-labelledby="cred-title">
+      <div class="card-head">
+        <h2 id="cred-title">{{ icon('key-round', 17) }} Stored credential</h2>
+        {% if has_credential %}<span class="badge badge-logged-in">Password stored securely</span>{% else %}<span class="badge badge-not-logged-in">No stored credential</span>{% endif %}
+      </div>
+
+      {% if has_credential %}
+      <p class="small muted" style="margin-bottom: 12px">A password is stored for this account in the encrypted credential vault. It is never shown again — you can only replace or remove it.</p>
+      {% else %}
+      <p class="small muted" style="margin-bottom: 12px">No password is stored for this account yet. Storing one lets AMM fill the login form for you; it is kept in the encrypted credential vault, not in the database.</p>
+      {% endif %}
+
+      <form method="post" action="/accounts/{{ account.id }}/credential" autocomplete="off">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="field">
+          <label class="field-label" for="cred-password">{{ 'Replace password' if has_credential else 'Password' }}</label>
+          <div class="credential-row">
+            <div class="password-field">
+              <input class="input" type="password" id="cred-password" name="password" autocomplete="new-password" required minlength="1" maxlength="1024" placeholder="Enter password" aria-describedby="cred-hint">
+              <button type="button" class="btn btn-icon" data-toggle-password="cred-password" aria-label="Show password" aria-pressed="false" title="Show or hide the password">{{ icon('eye', 17) }}</button>
+            </div>
+            <button type="submit" class="btn btn-primary">{{ icon('save', 15) }} Save password</button>
+          </div>
+          <span class="field-hint" id="cred-hint">The password is sent once to the local server and stored in the encrypted credential vault. It is never rendered back, logged, or exported.</span>
+        </div>
+      </form>
+
+      <p class="small muted mt-2">Passwords never appear in this dashboard, exports, backups in plaintext, or logs.</p>
+
+      {% if has_credential %}
+      <hr>
+      <form method="post" action="/accounts/{{ account.id }}/credential/delete" data-confirm="Remove the stored credential for {{ account.email }}? The mailbox stays saved, but AMM can no longer fill its login form.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="btn btn-danger-ghost btn-sm">{{ icon('trash-2', 14) }} Remove stored credential</button>
+      </form>
+      {% endif %}
+    </section>
+
+    {% if account.description %}
+    <section class="card" aria-labelledby="desc-title">
+      <div class="card-head"><h2 id="desc-title">{{ icon('file-text', 17) }} Description</h2></div>
+      <p class="pre-line">{{ account.description }}</p>
+    </section>
+    {% endif %}
+
+    {% if account.notes %}
+    <section class="card" aria-labelledby="notes-title">
+      <div class="card-head"><h2 id="notes-title">{{ icon('file-text', 17) }} Notes</h2></div>
+      <p class="pre-line">{{ account.notes }}</p>
+    </section>
+    {% endif %}
+
+    <section class="card card-flush" aria-labelledby="acct-activity-title">
+      <div class="card-head" style="padding-bottom: 14px">
+        <h2 id="acct-activity-title">{{ icon('history', 17) }} Account activity</h2>
+        <a class="btn btn-sm btn-ghost" href="/logs?account_id={{ account.id }}">All activity {{ icon('arrow-right', 14) }}</a>
+      </div>
+      {% if logs %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>Time</th><th>Event</th><th>Message</th><th class="col-opt">Level</th></tr>
+          </thead>
+          <tbody>
+            {% for l in logs %}
+            <tr>
+              <td class="cells-time nowrap" title="{{ l.ts|dt_full }}">{{ l.ts|dt }}</td>
+              <td class="cell-strong nowrap">{{ l.event|replace('_', ' ')|capitalize }}</td>
+              <td class="cell-wrap">{{ l.message or '—' }}</td>
+              <td class="col-opt"><span class="log-dot log-{{ l.level|default('info') }}" title="{{ l.level|default('info') }}"></span> <span class="small muted">{{ l.level|default('info')|capitalize }}</span></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <div class="empty">
+        <span class="empty-icon">{{ icon('history', 22) }}</span>
+        <span class="empty-title">No activity for this account yet</span>
+        <span class="empty-text">Events such as opening the browser, sign-in checks and credential changes will show up here.</span>
+      </div>
+      {% endif %}
+    </section>
+  </div>
+
+  <div class="stack">
+    <section class="card" aria-labelledby="facts-title">
+      <div class="card-head"><h2 id="facts-title">{{ icon('info', 17) }} Details</h2></div>
+      <dl class="kv kv-tight">
+        <dt>Status</dt><dd>{{ status_badge(account) }}</dd>
+        <dt>Enabled</dt><dd>{% if account.enabled %}Yes{% else %}No — cannot open a browser session{% endif %}</dd>
+        <dt>Group</dt><dd>{{ group_tag(account) }}</dd>
+        <dt>Favorite</dt><dd>{% if account.favorite %}Yes{% else %}No{% endif %}</dd>
+        <dt>Created</dt><dd>{{ account.created_at|dt }}</dd>
+        <dt>Updated</dt><dd>{{ account.updated_at|dt }}</dd>
+        <dt>Last login</dt><dd>{{ account.last_login_at|dt }}</dd>
+        <dt>Last activity</dt><dd>{{ account.last_activity_at|dt }}</dd>
+        <dt>Profile ID</dt><dd><span class="mono">{{ account.profile_id }}</span></dd>
+        <dt>Credential</dt><dd>{% if has_credential %}Password stored securely{% else %}No stored credential{% endif %}</dd>
+      </dl>
+    </section>
+
+    <section class="card" aria-labelledby="workflow-title">
+      <div class="card-head"><h2 id="workflow-title">{{ icon('list', 17) }} How to sign in</h2></div>
+      <ol class="steps">
+        <li><strong>Open mailbox</strong> — the account's isolated browser profile opens the Atomic Mail mailbox entry (<code>https://atomicmail.io/app/mailbox/</code>).</li>
+        <li>If a valid session exists, the site lands on the mailbox itself; otherwise it redirects to the sign-in page.</li>
+        <li>Otherwise click <strong>Auto sign in</strong>: AMM types the stored email, presses the sign-in page's buttons, types the password and submits. It stops and leaves the window to you if the form is not where it expects, or if a CAPTCHA or MFA step appears.</li>
+        <li>Or click <strong>Fill login form from stored credential</strong> and submit the form in the browser window yourself.</li>
+        <li>Complete CAPTCHA / MFA manually if asked.</li>
+        <li>Return here and press <strong>Check status</strong> (or wait for the automatic check).</li>
+      </ol>
+      <p class="small muted mt-3">AMM never bypasses CAPTCHA, MFA or anti-bot checks.</p>
+    </section>
+
+    <section class="card" aria-labelledby="quick-links-title">
+      <div class="card-head"><h2 id="quick-links-title">{{ icon('link', 17) }} Quick links</h2></div>
+      <div class="quick-actions">
+        <a class="quick-action" href="/accounts/{{ account.id }}/edit">{{ icon('pencil', 17) }} Edit account details <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+        <a class="quick-action" href="/logs?account_id={{ account.id }}">{{ icon('scroll-text', 17) }} Activity for this account <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+        <a class="quick-action" href="/sessions">{{ icon('monitor', 17) }} All browser sessions <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+        {% if account.group %}
+        <a class="quick-action" href="/accounts?group_id={{ account.group.id }}">{{ icon('folder', 17) }} Other accounts in {{ account.group.name }} <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+        {% endif %}
+      </div>
+    </section>
+  </div>
+</div>
+{% endblock %}

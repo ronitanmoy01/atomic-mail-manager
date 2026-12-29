@@ -1,0 +1,193 @@
+{% extends "base.html" %}
+{% from "partials/icons.html" import icon %}
+{% from "partials/account_macros.html" import status_badge, avatar with context %}
+
+{% block title %}Dashboard{% endblock %}
+
+{% block content %}
+{% set max_count = (daily|map(attribute='count')|max) if daily else 0 %}
+{% set total_events = daily|sum(attribute='count') if daily else 0 %}
+<div class="page-head">
+  <div>
+    <h1>{{ icon('layout-dashboard', 22) }} Dashboard</h1>
+    <p class="sub">Overview of your Atomic Mail accounts, browser sessions and recent activity.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn" href="/sessions">{{ icon('monitor', 16) }} Browser sessions</a>
+    <a class="btn" href="/import">{{ icon('upload', 16) }} Import accounts</a>
+    <a class="btn btn-primary" href="/accounts/new">{{ icon('plus', 16) }} Add account</a>
+  </div>
+</div>
+
+<section class="kpi-grid" aria-label="Key figures">
+  <a class="kpi" href="/accounts">
+    <div class="kpi-top"><span class="kpi-label">Total accounts</span><span class="kpi-icon">{{ icon('users', 17) }}</span></div>
+    <div class="kpi-value">{{ counts.total|default(0) }}</div>
+    <div class="kpi-sub">{{ counts.with_credentials|default(0) }} with stored credentials</div>
+  </a>
+  <a class="kpi" href="/sessions">
+    <div class="kpi-top"><span class="kpi-label">Active sessions</span><span class="kpi-icon tone-success">{{ icon('monitor', 17) }}</span></div>
+    <div class="kpi-value">{{ sessions_active|default(0) }} <small>of {{ browser_max|default(0) }} max</small></div>
+    <div class="kpi-sub">Isolated browser contexts running</div>
+  </a>
+  <a class="kpi" href="/accounts?status=logged_in">
+    <div class="kpi-top"><span class="kpi-label">Logged in</span><span class="kpi-icon tone-success">{{ icon('user-check', 17) }}</span></div>
+    <div class="kpi-value">{{ counts.logged_in|default(0) }}</div>
+    <div class="kpi-sub">Mailbox session active</div>
+  </a>
+  <a class="kpi" href="/accounts?status=login_required">
+    <div class="kpi-top"><span class="kpi-label">Login required</span><span class="kpi-icon tone-warning">{{ icon('log-in', 17) }}</span></div>
+    <div class="kpi-value">{{ counts.login_required|default(0) }}</div>
+    <div class="kpi-sub">Need a manual sign-in</div>
+  </a>
+  <a class="kpi" href="/accounts?status=session_expired">
+    <div class="kpi-top"><span class="kpi-label">Expired sessions</span><span class="kpi-icon tone-warning">{{ icon('clock', 17) }}</span></div>
+    <div class="kpi-value">{{ counts.expired|default(0) }}</div>
+    <div class="kpi-sub">Saved session no longer valid</div>
+  </a>
+  <a class="kpi" href="/accounts?status=disabled">
+    <div class="kpi-top"><span class="kpi-label">Disabled</span><span class="kpi-icon tone-muted">{{ icon('ban', 17) }}</span></div>
+    <div class="kpi-value">{{ counts.disabled|default(0) }}</div>
+    <div class="kpi-sub">Cannot be opened</div>
+  </a>
+  <a class="kpi" href="/groups">
+    <div class="kpi-top"><span class="kpi-label">Groups</span><span class="kpi-icon tone-info">{{ icon('folder', 17) }}</span></div>
+    <div class="kpi-value">{{ groups|length }}</div>
+    <div class="kpi-sub">Organise your accounts</div>
+  </a>
+  <a class="kpi" href="/accounts">
+    <div class="kpi-top"><span class="kpi-label">Stored credentials</span><span class="kpi-icon">{{ icon('key-round', 17) }}</span></div>
+    <div class="kpi-value">{{ counts.with_credentials|default(0) }}</div>
+    <div class="kpi-sub">Passwords kept in the encrypted credential vault</div>
+  </a>
+</section>
+
+<div class="grid-main-side">
+  <section class="card" aria-labelledby="chart-title">
+    <div class="card-head">
+      <div>
+        <h2 id="chart-title">{{ icon('bar-chart', 17) }} Account activity — last 7 days</h2>
+        <p class="card-sub">{{ total_events }} recorded event{{ '' if total_events == 1 else 's' }} in this period</p>
+      </div>
+      <a class="btn btn-sm btn-ghost" href="/logs">View all logs {{ icon('arrow-right', 14) }}</a>
+    </div>
+    <div class="bar-chart" role="img" aria-label="Bar chart of account activity for the last 7 days">
+      {% for d in daily %}
+      <div class="bar-col" title="{{ d.date }}: {{ d.count }} event{{ '' if d.count == 1 else 's' }}">
+        <span class="bar-count{% if not d.count %} is-zero{% endif %}">{{ d.count }}</span>
+        <div class="bar-track">
+          <div class="bar{% if not d.count %} bar-zero{% endif %}" style="height: {{ ((d.count / max_count * 100) if max_count else 0)|round(1) }}%" role="img" aria-label="{{ d.date }}: {{ d.count }} events"></div>
+        </div>
+        <span class="bar-label">{{ d.date[5:] if d.date|length >= 10 else d.date }}</span>
+      </div>
+      {% else %}
+      <div class="empty grow">
+        <span class="empty-icon">{{ icon('bar-chart', 22) }}</span>
+        <span class="empty-title">No activity data yet</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% if daily and not max_count %}
+    <p class="chart-empty">No events recorded in the last 7 days. Activity will appear here as you add and use accounts.</p>
+    {% endif %}
+  </section>
+
+  <div class="stack">
+    <section class="card" aria-labelledby="groups-title">
+      <div class="card-head">
+        <h2 id="groups-title">{{ icon('folder', 17) }} Account groups</h2>
+        <a class="btn btn-sm btn-ghost" href="/groups">Manage</a>
+      </div>
+      {% if groups %}
+      <div class="summary-list">
+        {% for group, count in groups %}
+        <a class="summary-row" href="/accounts?group_id={{ group.id }}" title="Show accounts in {{ group.name }}">
+          <span class="group-dot" style="--dot: {{ group.color }}"></span>
+          <span class="summary-name">{{ group.name }}</span>
+          <span class="summary-count">{{ count }}</span>
+        </a>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="empty">
+        <span class="empty-icon">{{ icon('folder', 22) }}</span>
+        <span class="empty-title">No groups yet</span>
+        <span class="empty-text">Create groups to keep your accounts organised.</span>
+        <div class="empty-actions"><a class="btn btn-sm" href="/groups">{{ icon('plus', 14) }} Create a group</a></div>
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="card" aria-labelledby="sessions-title">
+      <div class="card-head">
+        <h2 id="sessions-title">{{ icon('monitor', 17) }} Active browser sessions</h2>
+        <span class="count-pill">{{ active|length }} / {{ browser_max|default(0) }}</span>
+      </div>
+      {% if active %}
+      <div class="sessions-mini">
+        {% for s in active %}
+        <a class="session-mini-row" href="/accounts/{{ s.account.id }}" title="Open {{ s.account.email }} details">
+          {{ avatar(s.account, 'avatar-sm') }}
+          <span class="session-email">{{ s.account.email }}</span>
+          <span class="session-time" title="Opened {{ s.opened_at|dt }}">{{ s.opened_at|dt }}</span>
+        </a>
+        {% endfor %}
+      </div>
+      <p class="mt-2"><a class="small" href="/sessions">Manage browser sessions {{ icon('arrow-right', 13) }}</a></p>
+      {% else %}
+      <div class="empty">
+        <span class="empty-icon">{{ icon('monitor', 22) }}</span>
+        <span class="empty-title">No browser sessions running</span>
+        <span class="empty-text">Browsers start lazily when you open an account, and at most {{ browser_max|default(0) }} run at once.</span>
+        <div class="empty-actions"><a class="btn btn-sm" href="/sessions">{{ icon('monitor', 14) }} Open sessions page</a></div>
+      </div>
+      {% endif %}
+    </section>
+
+    <section class="card" aria-labelledby="quick-title">
+      <div class="card-head">
+        <h2 id="quick-title">{{ icon('gauge', 17) }} Quick actions</h2>
+      </div>
+      <div class="quick-actions">
+        <a class="quick-action" href="/accounts/new">{{ icon('user-plus', 17) }} Add account <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+        <a class="quick-action" href="/import">{{ icon('upload', 17) }} Import accounts <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+        <a class="quick-action" href="/settings">{{ icon('shield-check', 17) }} Security &amp; backups <span class="qa-arrow">{{ icon('arrow-right', 15) }}</span></a>
+      </div>
+    </section>
+  </div>
+</div>
+
+<section class="card" aria-labelledby="recent-title">
+  <div class="card-head">
+    <h2 id="recent-title">{{ icon('history', 17) }} Recent activity</h2>
+    <a class="btn btn-sm btn-ghost" href="/logs">All activity {{ icon('arrow-right', 14) }}</a>
+  </div>
+  {% if recent %}
+  <ul class="activity-list">
+    {% for r in recent %}
+    <li class="activity-item">
+      <span class="log-dot log-{{ r.level|default('info') }}" aria-hidden="true"></span>
+      <div class="activity-body">
+        <span class="activity-title">
+          {{ r.event|replace('_', ' ')|capitalize }}
+          {% if r.email %}· <a href="/accounts/{{ r.account_id }}" class="muted">{{ r.email }}</a>{% endif %}
+        </span>
+        {% if r.message %}<span class="activity-msg">{{ r.message }}</span>{% endif %}
+      </div>
+      <span class="activity-ts" title="{{ r.ts|dt_full }}">{{ r.ts|dt }}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <div class="empty">
+    <span class="empty-icon">{{ icon('history', 24) }}</span>
+    <span class="empty-title">No activity yet</span>
+    <span class="empty-text">Add your first account or import a list to get started.</span>
+    <div class="empty-actions">
+      <a class="btn btn-primary btn-sm" href="/accounts/new">{{ icon('plus', 14) }} Add account</a>
+      <a class="btn btn-sm" href="/import">{{ icon('upload', 14) }} Import accounts</a>
+    </div>
+  </div>
+  {% endif %}
+</section>
+{% endblock %}

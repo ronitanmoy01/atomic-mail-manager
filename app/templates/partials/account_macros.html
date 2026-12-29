@@ -1,0 +1,90 @@
+{# Shared account bits: status badge, group tag, avatar, per-account action buttons. Import with context. #}
+{% from "partials/icons.html" import icon %}
+
+{% macro status_badge(a) -%}
+{%- if not a.enabled -%}
+<span class="badge badge-disabled"{% if a.status_detail %} title="{{ a.status_detail }}"{% endif %}>Disabled</span>
+{%- elif a.status == 'logged_in' -%}
+<span class="badge badge-logged-in"{% if a.status_detail %} title="{{ a.status_detail }}"{% endif %}>Logged in</span>
+{%- elif a.status == 'saved' -%}
+<span class="badge badge-saved"{% if a.status_detail %} title="{{ a.status_detail }}"{% endif %}>Saved</span>
+{%- elif a.status == 'not_logged_in' -%}
+<span class="badge badge-not-logged-in"{% if a.status_detail %} title="{{ a.status_detail }}"{% endif %}>Not logged in</span>
+{%- elif a.status == 'session_expired' -%}
+<span class="badge badge-session-expired"{% if a.status_detail %} title="{{ a.status_detail }}"{% endif %}>Session expired</span>
+{%- elif a.status == 'auth_required' -%}
+<span class="badge badge-auth-required"{% if a.status_detail %} title="{{ a.status_detail }}"{% endif %}>Authentication required</span>
+{%- elif a.status == 'error' -%}
+<span class="badge badge-error"{% if a.status_detail %} title="{{ a.status_detail }}"{% endif %}>Error</span>
+{%- else -%}
+<span class="badge badge-not-logged-in"{% if a.status_detail %} title="{{ a.status_detail }}"{% endif %}>{{ a.status|replace('_', ' ')|capitalize }}</span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro group_tag(a) -%}
+{%- if a.group -%}
+<span class="group-tag" title="Group: {{ a.group.name }}"><span class="group-dot" style="--dot: {{ a.group.color }}"></span><span class="group-name">{{ a.group.name }}</span></span>
+{%- else -%}
+<span class="group-tag" title="No group"><span class="group-name">Ungrouped</span></span>
+{%- endif -%}
+{%- endmacro %}
+
+{% macro avatar(a, extra='') -%}
+<span class="avatar{% if extra %} {{ extra }}{% endif %}" style="--avatar: {{ a.group.color if a.group else '#6366f1' }}" aria-hidden="true">{{ (a.email[:1] if a.email else '?')|upper }}</span>
+{%- endmacro %}
+
+{% macro csrf() -%}
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+{%- endmacro %}
+
+{% macro open_button(a, next_url='') -%}
+{%- if a.enabled -%}
+<form method="post" action="/sessions/{{ a.id }}/open" class="inline-form">
+  {{ csrf() }}
+  {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+  <button type="submit" class="btn btn-sm btn-primary" title="Open the mailbox in this account's isolated browser profile">{{ icon('play', 14) }} Open</button>
+</form>
+{%- else -%}
+<button type="button" class="btn btn-sm btn-primary" disabled title="Enable the account first">{{ icon('play', 14) }} Open</button>
+{%- endif -%}
+{%- endmacro %}
+
+{# Secondary per-account actions: open + sign in, favourite, enable/disable, delete. next_url = page to return to. #}
+{% macro account_menu(a, next_url='') -%}
+<details class="menu">
+  <summary aria-label="More actions for {{ a.email }}" title="More actions">⋯</summary>
+  <div class="menu-panel">
+    {% if a.enabled %}
+    <form method="post" action="/sessions/{{ a.id }}/open-and-login" data-busy="Opening the browser and signing in…">
+      {{ csrf() }}
+      {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+      <button type="submit" class="menu-item" title="Open this account's browser profile if needed, then type the stored email and password into the Atomic Mail sign-in form and press its buttons. CAPTCHA and MFA are never bypassed — AMM pauses for you.">
+        {{ icon('log-in', 15) }} {% if a.status == 'logged_in' %}Re-sign in{% else %}Sign in{% endif %}
+      </button>
+    </form>
+    {% endif %}
+    <form method="post" action="/accounts/{{ a.id }}/toggle">
+      {{ csrf() }}
+      <input type="hidden" name="field" value="favorite">
+      {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+      <button type="submit" class="menu-item">
+        {{ icon('star', 15) }}{% if a.favorite %}Remove from favorites{% else %}Add to favorites{% endif %}
+      </button>
+    </form>
+    <form method="post" action="/accounts/{{ a.id }}/toggle">
+      {{ csrf() }}
+      <input type="hidden" name="field" value="enabled">
+      {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
+      <button type="submit" class="menu-item">
+        {{ icon('power', 15) }}{% if a.enabled %}Disable account{% else %}Enable account{% endif %}
+      </button>
+    </form>
+    <div class="menu-sep" role="separator"></div>
+    <form method="post" action="/accounts/{{ a.id }}/delete" data-confirm="Delete {{ a.email }}? Its browser profile and stored credential will also be removed.">
+      {{ csrf() }}
+      <input type="hidden" name="next" value="{{ next_url or '/accounts' }}">
+      <button type="submit" class="menu-item menu-item-danger">{{ icon('trash-2', 15) }} Delete</button>
+    </form>
+  </div>
+</details>
+{%- endmacro %}
