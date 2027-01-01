@@ -10,8 +10,9 @@ from collections.abc import AsyncIterator
 from pathlib import Path
 
 from fastapi import FastAPI, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
+from starlette.requests import ClientDisconnect
 
 from .config import CSRF_COOKIE, Settings, default_data_dir, load_settings
 from .models import Account
@@ -19,6 +20,7 @@ from .routers import accounts, dashboard, exports, groups, imports, sessions
 from .routers import settings as settings_router
 from .runtime import AppState, build_state
 from .services import activity_service
+from .services.errors import BrowserError
 from .version import __version__
 from .web import CsrfError, LockedError
 
@@ -27,19 +29,26 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 
 async def _housekeeping(state: AppState) -> None:
-    """Periodically close idle browser contexts (profiles are never deleted here)."""
+    """Periodically close idle browser contexts (each one's session state is saved first)."""
     while True:
         await asyncio.sleep(60)
         try:
-            closed = await state.browser.sweep_inactive()
-            if closed:
+            closed: list[int] = []
+            failure = ""
+            try:
+                closed = await state.browser.sweep_inactive()
+            except BrowserError as exc:
+                failure = str(exc)
+            if closed or failure:
                 with state.sessions() as db:
                     for account_id in closed:
                         account = db.get(Account, account_id)
                         if account is not None:
                             activity_service.log(
-                                db, "browser_closed", "Closed idle browser context; profile kept", account=account
+                                db, "browser_closed", "Closed idle browser context; session state saved", account=account
                             )
+                    if failure:
+                        activity_service.log(db, "browser_state_failed", failure, level="error")
                     db.commit()
         except asyncio.CancelledError:
             raise
@@ -102,6 +111,11 @@ def create_app(
     @app.exception_handler(LockedError)
     async def _locked(request: Request, exc: LockedError) -> RedirectResponse:
         return RedirectResponse("/lock", status_code=303)
+
+    @app.exception_handler(ClientDisconnect)
+    async def _client_disconnect(request: Request, exc: ClientDisconnect) -> Response:
+        """Browser aborted or reloaded a POST mid-body; answer quietly instead of logging an ASGI traceback."""
+        return Response(status_code=499)
 
     app.include_router(dashboard.router)
     app.include_router(accounts.router)

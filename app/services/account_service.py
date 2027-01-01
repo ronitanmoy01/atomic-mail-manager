@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import secrets
-import shutil
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -12,6 +11,7 @@ from sqlalchemy.orm import Session
 from ..models import Account, AccountStatus, Group, utcnow
 from ..repositories import AccountFilter, AccountRepository, GroupRepository
 from . import activity_service
+from .browser_state import delete_state_file
 from .credential_service import CredentialService
 from .errors import DuplicateAccountError, NotFoundError, ValidationError
 
@@ -166,7 +166,8 @@ def update_account(db: Session, account: Account, form, *, default_group: str | 
     return account
 
 
-def delete_account(db: Session, account: Account, credentials: CredentialService, profiles_dir: Path) -> None:
+def delete_account(db: Session, account: Account, credentials: CredentialService, states_dir: Path | None = None) -> None:
+    """Delete the row, its stored credential and this account's encrypted browser state file only."""
     account_id, email, profile_id = account.id, account.email, account.profile_id
     had_credential = bool(account.credential_ref)
     if account.credential_ref:
@@ -181,7 +182,8 @@ def delete_account(db: Session, account: Account, credentials: CredentialService
             db, "credential_deleted", f"Deleted stored credential for {email}", account_id=account_id, email=email
         )
     AccountRepository(db).delete(account)
-    shutil.rmtree(profiles_dir / profile_id, ignore_errors=True)
+    if states_dir is not None:
+        delete_state_file(states_dir, profile_id)
 
 
 def get_account(db: Session, account_id: int) -> Account:

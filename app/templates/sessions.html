@@ -8,7 +8,7 @@
 <div class="page-head">
   <div>
     <h1>{{ icon('monitor', 22) }} Browser Sessions</h1>
-    <p class="sub">One isolated, persistent browser profile per account. {{ active|length }} of {{ max_active }} allowed context{{ '' if max_active == 1 else 's' }} running now.</p>
+    <p class="sub">One shared browser process with an isolated, encrypted session state per account. {{ active|length }} of {{ max_active }} allowed context{{ '' if max_active == 1 else 's' }} running now.</p>
   </div>
   <div class="page-actions">
     <form method="post" action="/sessions/sweep" class="inline-form">
@@ -16,10 +16,10 @@
       <input type="hidden" name="next" value="/sessions">
       <button type="submit" class="btn" title="Close contexts that have been idle longer than {{ timeout_min }} minutes">{{ icon('clock', 16) }} Close inactive now</button>
     </form>
-    <form method="post" action="/sessions/close-all" class="inline-form" data-confirm="Close all {{ active|length }} running browser context(s)? Profiles are kept, so you stay signed in wherever the session is still valid.">
+    <form method="post" action="/sessions/close-all" class="inline-form" data-confirm="Close all {{ active|length }} running browser context(s)? Each account's session state is saved encrypted, so you stay signed in wherever the session is still valid.">
       {{ csrf() }}
       <input type="hidden" name="next" value="/sessions">
-      <button type="submit" class="btn btn-danger-ghost"{% if not active %} disabled title="No browser contexts are running"{% else %} title="Close every running browser context; profiles are kept"{% endif %}>{{ icon('square', 14) }} Close all contexts</button>
+      <button type="submit" class="btn btn-danger-ghost"{% if not active %} disabled title="No browser contexts are running"{% else %} title="Close every running browser context; encrypted session state is saved"{% endif %}>{{ icon('square', 14) }} Close all contexts</button>
     </form>
   </div>
 </div>
@@ -27,7 +27,7 @@
 <div class="banner">
   {{ icon('info', 18) }}
   <div>
-    Each account uses its own persistent browser profile. Profiles are stored on disk and reused after restarts; browsers start lazily and at most <strong>{{ max_active }}</strong> run at once (least-recently-used is closed first). Contexts idle longer than <strong>{{ timeout_min }} min</strong> may be closed automatically; profiles are kept.
+    One shared browser process runs at most <strong>{{ max_active }}</strong> isolated account context{{ '' if max_active == 1 else 's' }} at once (least-recently-used is closed first, after saving its state). Each account's cookies, localStorage and IndexedDB are saved in its own encrypted state file when the context closes, is evicted or goes idle, and after sign-in; they are restored the next time you open it. Contexts idle longer than <strong>{{ timeout_min }} min</strong> may be closed automatically.
   </div>
 </div>
 
@@ -68,6 +68,8 @@
           <td class="cell-wrap col-opt" style="max-width: 240px">
             {% if s.url and (s.url.startswith('http://') or s.url.startswith('https://')) %}
             <a href="{{ s.url }}" target="_blank" rel="noopener noreferrer" title="{{ s.url }}" style="display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom">{{ s.url }}</a>
+            {% elif s.url == 'about:blank' %}
+            <span class="small muted" title="The page is still loading">Opening…</span>
             {% elif s.url %}
             <span class="small muted" title="{{ s.url }}">{{ s.url }}</span>
             {% else %}
@@ -87,7 +89,7 @@
               <form method="post" action="/sessions/{{ a.id }}/close" class="inline-form">
                 {{ csrf() }}
                 <input type="hidden" name="next" value="/sessions">
-                <button type="submit" class="btn btn-sm" title="Close this browser context; its profile is kept">{{ icon('square', 13) }} Close</button>
+                <button type="submit" class="btn btn-sm" title="Close this browser context; its encrypted session state is saved">{{ icon('square', 13) }} Close</button>
               </form>
             </div>
           </td>
@@ -155,13 +157,13 @@
               <form method="post" action="/sessions/{{ a.id }}/close" class="inline-form">
                 {{ csrf() }}
                 <input type="hidden" name="next" value="/sessions">
-                <button type="submit" class="btn btn-sm" title="Close the browser context for {{ a.email }}; the profile is kept">{{ icon('square', 13) }} Close</button>
+                <button type="submit" class="btn btn-sm" title="Close the browser context for {{ a.email }}; its encrypted session state is saved">{{ icon('square', 13) }} Close</button>
               </form>
               {% else %}
               <form method="post" action="/sessions/{{ a.id }}/open" class="inline-form">
                 {{ csrf() }}
                 <input type="hidden" name="next" value="/sessions">
-                <button type="submit" class="btn btn-sm btn-primary" title="Open {{ a.email }} in its isolated browser profile">{{ icon('play', 13) }} Open</button>
+                <button type="submit" class="btn btn-sm btn-primary" title="Open {{ a.email }} in its isolated browser context with its saved encrypted state and sign in automatically">{{ icon('play', 13) }} Open</button>
               </form>
               {% endif %}
               <a class="btn btn-sm btn-ghost" href="/accounts/{{ a.id }}">Details</a>

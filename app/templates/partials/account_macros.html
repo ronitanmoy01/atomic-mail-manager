@@ -42,7 +42,7 @@
 <form method="post" action="/sessions/{{ a.id }}/open" class="inline-form">
   {{ csrf() }}
   {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
-  <button type="submit" class="btn btn-sm btn-primary" title="Open the mailbox in this account's isolated browser profile">{{ icon('play', 14) }} Open</button>
+  <button type="submit" class="btn btn-sm btn-primary" title="Open the mailbox in this account's isolated browser context and sign in automatically">{{ icon('play', 14) }} Open</button>
 </form>
 {%- else -%}
 <button type="button" class="btn btn-sm btn-primary" disabled title="Enable the account first">{{ icon('play', 14) }} Open</button>
@@ -58,7 +58,7 @@
     <form method="post" action="/sessions/{{ a.id }}/open-and-login" data-busy="Opening the browser and signing in…">
       {{ csrf() }}
       {% if next_url %}<input type="hidden" name="next" value="{{ next_url }}">{% endif %}
-      <button type="submit" class="menu-item" title="Open this account's browser profile if needed, then type the stored email and password into the Atomic Mail sign-in form and press its buttons. CAPTCHA and MFA are never bypassed — AMM pauses for you.">
+      <button type="submit" class="menu-item" title="Open this account's browser context if needed, then type the stored email and password into the Atomic Mail sign-in form and press its buttons. CAPTCHA and MFA are never bypassed — AMM pauses for you.">
         {{ icon('log-in', 15) }} {% if a.status == 'logged_in' %}Re-sign in{% else %}Sign in{% endif %}
       </button>
     </form>
@@ -80,7 +80,7 @@
       </button>
     </form>
     <div class="menu-sep" role="separator"></div>
-    <form method="post" action="/accounts/{{ a.id }}/delete" data-confirm="Delete {{ a.email }}? Its browser profile and stored credential will also be removed.">
+    <form method="post" action="/accounts/{{ a.id }}/delete" data-confirm="Delete {{ a.email }}? Its saved browser state and stored credential will also be removed.">
       {{ csrf() }}
       <input type="hidden" name="next" value="{{ next_url or '/accounts' }}">
       <button type="submit" class="menu-item menu-item-danger">{{ icon('trash-2', 15) }} Delete</button>

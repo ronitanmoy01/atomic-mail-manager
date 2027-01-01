@@ -14,8 +14,8 @@ from ..models import AccountStatus
 from ..repositories import AccountFilter, AccountRepository, GroupRepository
 from ..schemas import AccountForm, BulkForm, CredentialForm
 from ..services import account_service, export_service, session_service
-from ..services.errors import AmmError, NotFoundError
-from ..web import UNLOCKED, UNLOCKED_CSRF, flash_redirect, get_db, get_state, render, safe_next
+from ..services.errors import AmmError, NotFoundError, ValidationError
+from ..web import UNLOCKED, UNLOCKED_CSRF, flash_redirect, get_db, get_state, redirect_to, render, safe_next
 from .sessions import auto_login_flash
 
 router = APIRouter(prefix="/accounts")
@@ -193,28 +193,14 @@ async def account_new(request: Request, db: Session = Depends(get_db)) -> HTMLRe
     )
 
 
-def _export_response(db: Session, ids: list[int] | None, fmt: str) -> Response:
-    accounts = AccountRepository(db).all_for_export(ids)
-    if fmt == "json":
-        body = export_service.accounts_to_json(accounts)
-        return Response(
-            body,
-            media_type="application/json",
-            headers={"Content-Disposition": f'attachment; filename="{export_service.export_filename("json")}"'},
-        )
-    body = export_service.accounts_to_csv(accounts)
-    return Response(
-        body,
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{export_service.export_filename("csv")}"'},
-    )
-
-
 @router.get("/export", dependencies=UNLOCKED)
-async def accounts_export(request: Request, db: Session = Depends(get_db)) -> Response:
+async def accounts_export(request: Request) -> Response:
+    """Legacy direct-download link: send it to the preview page where the export is confirmed."""
+    params: dict[str, str] = {"fmt": export_service.parse_format(request.query_params.get("fmt"))}
     ids = export_service.parse_ids(request.query_params.get("ids"))
-    fmt = (request.query_params.get("fmt") or "csv").lower()
-    return _export_response(db, ids or None, fmt)
+    if ids:
+        params["ids"] = ",".join(str(i) for i in ids)
+    return redirect_to(f"/export?{urlencode(params)}")
 
 
 @router.post("", response_class=HTMLResponse, dependencies=UNLOCKED_CSRF)
@@ -223,9 +209,10 @@ async def account_create(request: Request, db: Session = Depends(get_db)) -> Res
     raw = await request.form()
     try:
         form = _form_from_raw(raw)
+        if not form.password:
+            raise ValidationError("Password is required for a new account.")
         account = account_service.create_account(db, form, default_group=state.settings.default_group or None)
-        if form.password:
-            account_service.save_credential(db, account, form.password, state.credentials)
+        account_service.save_credential(db, account, form.password, state.credentials)
         db.commit()
     except (AmmError, PydanticValidationError, RuntimeError) as exc:
         db.rollback()
@@ -243,12 +230,7 @@ async def account_create(request: Request, db: Session = Depends(get_db)) -> Res
             status_code=400,
         )
     back = safe_next(str(raw.get("next") or ""), "/accounts")
-    if form.password:
-        return await _after_password_saved(request, db, account, back, added=True)
-    message = f"Added {account.email}."
-    if form.password:
-        message = f"Added {account.email}. Password saved in the encrypted credential vault — Auto sign in can use it."
-    return flash_redirect(safe_next(str(raw.get("next") or ""), "/accounts"), message)
+    return await _after_password_saved(request, db, account, back, added=True)
 
 
 async def _after_password_saved(request: Request, db: Session, account, back: str, added: bool) -> Response:
@@ -325,10 +307,9 @@ async def accounts_bulk(request: Request, db: Session = Depends(get_db)) -> Resp
         return flash_redirect("/accounts", "Select at least one account first.", "warning")
 
     action = form.action
-    if action == "export_csv":
-        return _export_response(db, [a.id for a in accounts], "csv")
-    if action == "export_json":
-        return _export_response(db, [a.id for a in accounts], "json")
+    if action in ("export_csv", "export_json", "export_txt"):
+        fmt = action.removeprefix("export_")
+        return redirect_to(f"/export?{urlencode({'fmt': fmt, 'ids': ','.join(str(a.id) for a in accounts)})}")
 
     message = f"Updated {len(accounts)} account(s)."
     if action == "enable":
@@ -336,6 +317,7 @@ async def accounts_bulk(request: Request, db: Session = Depends(get_db)) -> Resp
         message = f"Enabled {len(accounts)} account(s)."
     elif action == "disable":
         account_service.bulk_set_enabled(db, accounts, False)
+        db.commit()  # release SQLite's single writer before awaiting the browser
         for a in accounts:
             try:
                 await state.browser.close(a.id)
@@ -363,7 +345,8 @@ async def accounts_bulk(request: Request, db: Session = Depends(get_db)) -> Resp
                 await state.browser.close(a.id)
             except Exception:
                 pass
-            account_service.delete_account(db, a, state.credentials, state.paths.profiles)
+            account_service.delete_account(db, a, state.credentials, state.paths.states)
+            db.commit()  # release SQLite's single writer before the next await
         message = f"Deleted {len(accounts)} account(s)."
     elif action == "auto_login":
         enabled = [a for a in accounts if a.enabled and a.credential_ref]
@@ -383,6 +366,12 @@ async def accounts_bulk(request: Request, db: Session = Depends(get_db)) -> Resp
         message = f"Bulk Auto sign in: {outcome['signed_in']} signed in, {outcome['attention']} need attention"
         if skipped:
             message += f", {skipped} skipped (no stored password or disabled)"
+        if outcome.get("blocked"):
+            active = len(state.browser.active())
+            message += (
+                f". The browser session limit ({state.settings.max_active_contexts}) is in use by other open "
+                f"contexts ({active} running) — close some on Sessions or raise Maximum active contexts in Settings"
+            )
         message += ". Open Sessions to review."
         return flash_redirect("/accounts", message, "warning" if outcome["attention"] or skipped else "success")
     db.commit()
@@ -399,6 +388,8 @@ async def account_update(request: Request, account_id: int, db: Session = Depend
         return flash_redirect("/accounts", str(exc), "error")
     try:
         form = _form_from_raw(raw)
+        if not account.credential_ref and not form.password:
+            raise ValidationError("Password is required when no password is stored for this account.")
         account_service.update_account(db, account, form, default_group=state.settings.default_group or None)
         if form.password:
             account_service.save_credential(db, account, form.password, state.credentials)
@@ -438,7 +429,7 @@ async def account_delete(request: Request, account_id: int, db: Session = Depend
         await state.browser.close(account.id)
     except Exception:
         pass
-    account_service.delete_account(db, account, state.credentials, state.paths.profiles)
+    account_service.delete_account(db, account, state.credentials, state.paths.states)
     db.commit()
     return flash_redirect(_back(raw, "/accounts"), f"Deleted {email}.")
 
@@ -457,6 +448,7 @@ async def account_toggle(request: Request, account_id: int, db: Session = Depend
     if field == "enabled":
         new_value = not account.enabled
         account_service.bulk_set_enabled(db, [account], new_value)
+        db.commit()  # release SQLite's single writer before awaiting the browser
         message = f"{'Enabled' if new_value else 'Disabled'} {account.email}."
         if not new_value:
             try:

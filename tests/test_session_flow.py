@@ -1,4 +1,4 @@
-"""Guided login workflow (session_service) plus the same flow over HTTP (sessions router)."""
+"""Sign-in workflow (session_service) plus the same flow over HTTP (sessions router)."""
 
 from __future__ import annotations
 
@@ -32,8 +32,6 @@ INBOX_URL = "https://atomicmail.io/inbox"
 # The live site lands on /app/mailbox/<id> after sign-in, which is what inbox_loaded() recognises.
 MAILBOX_URL = "https://atomicmail.io/app/mailbox/6b2d70e5230843441fccfe13"
 LOGIN_PAGE_URL = "https://atomicmail.io/login"
-EMAIL_SELECTOR = "input[type='email']:visible"
-PASSWORD_SELECTOR = "input[type='password']:visible"
 
 
 @pytest.fixture
@@ -64,14 +62,6 @@ async def open_fresh(state, account_id: int):
     with state.sessions() as db:
         account = account_service.get_account(db, account_id)
         result = await session_service.open_account(db, account, state.browser, state.credentials)
-        db.commit()
-        return result
-
-
-async def fill_fresh(state, account_id: int):
-    with state.sessions() as db:
-        account = account_service.get_account(db, account_id)
-        result = await session_service.fill_login_form(db, account, state.browser, state.credentials)
         db.commit()
         return result
 
@@ -147,6 +137,30 @@ class TestOpenAccount:
         assert events == ["account_added", "login_initiated", "browser_opened"]
         assert state.browser.get(acc.id) is not None
 
+    async def test_saved_browser_state_does_not_hold_the_sqlite_write_lock(self, state, pw):
+        """A parallel sign-in worker logs while this one awaits save_state; that write must not time out."""
+        import sqlite3
+
+        pw.use_logged_in_inbox()
+        acc = add_account(state, "lockfree@atomicmail.io")
+        real_save = state.browser.save_state
+
+        async def save_and_probe(account_id, **kwargs):
+            con = sqlite3.connect(state.paths.db, timeout=0.2)
+            try:
+                con.execute(
+                    "INSERT INTO activity_logs (ts, event, message, level) "
+                    "VALUES ('2026-01-01 00:00:00', 'probe', '', 'info')"
+                )
+                con.commit()
+            finally:
+                con.close()
+            return await real_save(account_id, **kwargs)
+
+        state.browser.save_state = save_and_probe
+        result = await open_fresh(state, acc.id)
+        assert result["state"] == "logged_in"
+
     async def test_open_logged_in_page_sets_logged_in_last_login_and_logs_once(self, state, pw):
         pw.use_logged_in_inbox()
         acc = add_account(state, "inbox@atomicmail.io")
@@ -169,6 +183,42 @@ class TestOpenAccount:
         assert events_for(state, acc.id).count("login_completed") == 1
         assert len(pw.launched) == 1
         assert pw.last_context.page.bring_to_front_calls == 1
+
+    async def test_open_after_the_window_was_closed_uses_a_fresh_page(self, state, pw):
+        pw.use_logged_in_inbox()
+        acc = add_account(state, "closedwin@atomicmail.io")
+        assert (await open_fresh(state, acc.id))["state"] == "logged_in"
+        assert state.browser.states.exists(acc.profile_id)
+
+        # The user closes the browser window: the dead page still says it is on the mailbox.
+        pw.last_context.page.closed = True
+        pw.has_password = True
+        pw.logged_in_url = None
+        pw.page_url = "about:blank"
+        result = await open_fresh(state, acc.id)
+        assert result["state"] == "auth_required"
+        assert result["url"] == "https://atomicmail.io/app/auth/sign-in"
+        assert len(pw.contexts) == 2
+        reopened = state.browser.get(acc.id)
+        assert reopened.page is pw.contexts[1].page
+        assert reopened.state_restored is True
+
+    async def test_open_navigation_hitting_a_closed_target_reopens_once(self, state, pw):
+        acc = add_account(state, "midclose@atomicmail.io")
+        made = []
+
+        def factory(**options):
+            ctx = pw.make_default_context(**options)
+            made.append(ctx)
+            if len(made) == 1:
+                ctx.page.goto_error = RuntimeError("Page.goto: Target page, context or browser has been closed")
+            return ctx
+
+        pw.context_factory = factory
+        result = await open_fresh(state, acc.id)
+        assert result["state"] == "auth_required"
+        assert len(pw.contexts) == 2
+        assert state.browser.get(acc.id).page is pw.contexts[1].page
 
     async def test_open_logged_in_then_login_page_marks_session_expired(self, state, pw):
         pw.use_logged_in_inbox()
@@ -271,80 +321,6 @@ class TestOpenAccount:
         result = await open_fresh(state, acc.id)
         assert result["has_credentials"] is True
         assert result["used_stored_credentials"] is False
-
-
-# --------------------------------------------------------------------------- fill_login_form
-
-
-class TestFillLoginForm:
-    async def test_fill_without_stored_credential_raises_validation_error(self, state):
-        acc = add_account(state, "nocred@atomicmail.io")
-        await open_fresh(state, acc.id)
-        with pytest.raises(ValidationError, match="No stored credential"):
-            await fill_fresh(state, acc.id)
-        assert pw_filled(state) == []
-
-    async def test_fill_without_open_context_raises_browser_error(self, state):
-        acc = add_account(state, "closed@atomicmail.io")
-        save_password(state, acc)
-        with pytest.raises(BrowserError, match="Open the account first"):
-            await fill_fresh(state, acc.id)
-
-    async def test_fill_with_stored_credential_fills_form_and_never_logs_password(self, state, pw):
-        acc = add_account(state, "fill@atomicmail.io")
-        save_password(state, acc, TEST_PASSWORD)
-        await open_fresh(state, acc.id)
-        result = await fill_fresh(state, acc.id)
-        assert result == {"email": True, "password": True}
-        page = pw.last_context.page
-        assert (EMAIL_SELECTOR, "fill@atomicmail.io") in page.filled
-        assert (PASSWORD_SELECTOR, TEST_PASSWORD) in page.filled
-        row = get_account_row(state, acc.id)
-        assert row.status == "auth_required"
-        assert "review and submit" in row.status_detail.lower()
-
-        with state.sessions() as db:
-            for row in db.scalars(select(ActivityLog)).all():
-                assert TEST_PASSWORD not in (row.message or "")
-            commands = db.scalars(select(ActivityLog)).all()
-            assert len(commands) >= 1
-
-    async def test_fill_twice_is_allowed_and_still_no_password_in_logs(self, state, pw):
-        acc = add_account(state, "fill2@atomicmail.io")
-        save_password(state, acc, TEST_PASSWORD)
-        await open_fresh(state, acc.id)
-        await fill_fresh(state, acc.id)
-        await fill_fresh(state, acc.id)
-        with state.sessions() as db:
-            rows = db.scalars(select(ActivityLog)).all()
-            assert all(TEST_PASSWORD not in r.message for r in rows)
-
-    async def test_fill_when_login_form_not_visible_raises_browser_error(self, state, pw):
-        acc = add_account(state, "hidden@atomicmail.io")
-        save_password(state, acc, TEST_PASSWORD)
-        await open_fresh(state, acc.id)
-        pw.last_context.page.has_password = False
-        with pytest.raises(BrowserError, match="password field"):
-            await fill_fresh(state, acc.id)
-
-    async def test_fill_does_not_change_logged_in_status(self, state, pw):
-        pw.use_logged_in_inbox()
-        acc = add_account(state, "in@atomicmail.io")
-        save_password(state, acc, TEST_PASSWORD)
-        await open_fresh(state, acc.id)
-        assert account_status(state, acc.id) == "logged_in"
-        # No password field on the inbox page -> no fill happens, status must stay logged_in.
-        with pytest.raises(BrowserError):
-            await fill_fresh(state, acc.id)
-        assert account_status(state, acc.id) == "logged_in"
-
-    async def test_fill_with_unreadable_stored_credential(self, state, memory_keyring):
-        acc = add_account(state, "gone@atomicmail.io")
-        ref = save_password(state, acc, TEST_PASSWORD)
-        await open_fresh(state, acc.id)
-        memory_keyring.store.pop((CREDENTIAL_SERVICE, ref))
-        with pytest.raises(ValidationError, match="could not be read"):
-            await fill_fresh(state, acc.id)
 
 
 # --------------------------------------------------------------------------- auto_login
@@ -590,7 +566,97 @@ class TestAutoLoginImported:
         assert all(ctx.closed for ctx in pw.contexts)
 
 
+    async def test_open_logged_in_contexts_are_never_evicted_or_closed_by_a_bulk_run(self, state, pw):
+        state.browser.update_settings(make_settings(max_active_contexts=2))
+        pw.use_logged_in_inbox()
+        old = add_account(state, "keepopen@atomicmail.io")
+        assert (await open_fresh(state, old.id))["state"] == "logged_in"
+        old_ctx = state.browser.get(old.id)
+        assert old_ctx is not None
+
+        # New accounts sign in on the sign-in form; the existing logged-in context must survive untouched.
+        pw.page_url, pw.has_password, pw.logged_in_url, pw.login_url = "about:blank", True, None, LOGIN_URL
+        pw.default_page_hook = atomic_page_hook(inbox_url=MAILBOX_URL)
+        state.browser.submit_pause_ms = 1
+        fresh = [add_account(state, f"newin{i}@atomicmail.io") for i in range(3)]
+        for acc in fresh:
+            save_password(state, acc, TEST_PASSWORD)
+        with state.sessions() as db:
+            accounts = [account_service.get_account(db, a.id) for a in fresh]
+            outcome = await session_service.auto_login_imported(db, state.browser, state.credentials, accounts)
+        assert outcome == {"signed_in": 3, "attention": 0}
+        assert state.browser.get(old.id) is old_ctx and old_ctx.context.closed is False
+        assert old_ctx.busy is False
+        assert account_status(state, old.id) == "logged_in"
+        assert [c.account_id for c in state.browser.active()] == [old.id]  # every bulk context was closed
+        assert all(ctx.closed for ctx in pw.contexts[1:])
+
+    async def test_bulk_signs_in_an_already_open_account_in_place_and_leaves_it_open(self, state, pw):
+        pw.default_page_hook = atomic_page_hook(inbox_url=MAILBOX_URL)
+        state.browser.submit_pause_ms = 1
+        acc = add_account(state, "alreadyopen@atomicmail.io")
+        save_password(state, acc, TEST_PASSWORD)
+        await open_fresh(state, acc.id)
+        ctx = state.browser.get(acc.id)
+        assert ctx is not None and account_status(state, acc.id) == "not_logged_in"
+        with state.sessions() as db:
+            accounts = [account_service.get_account(db, acc.id)]
+            outcome = await session_service.auto_login_imported(db, state.browser, state.credentials, accounts)
+        assert outcome == {"signed_in": 1, "attention": 0}
+        assert account_status(state, acc.id) == "logged_in"
+        assert state.browser.get(acc.id) is ctx and ctx.context.closed is False
+        assert ctx.busy is False
+        assert len(pw.contexts) == 1
+
+    async def test_bulk_is_blocked_when_open_sessions_already_use_every_slot(self, state, pw):
+        state.browser.update_settings(make_settings(max_active_contexts=1))
+        pw.use_logged_in_inbox()
+        old = add_account(state, "fillslot@atomicmail.io")
+        await open_fresh(state, old.id)
+        new = add_account(state, "waitslot@atomicmail.io")
+        save_password(state, new, TEST_PASSWORD)
+        with state.sessions() as db:
+            accounts = [account_service.get_account(db, new.id)]
+            outcome = await session_service.auto_login_imported(db, state.browser, state.credentials, accounts)
+        assert outcome == {"signed_in": 0, "attention": 1, "blocked": True}
+        assert state.browser.is_alive(old.id)
+        assert state.browser.get(new.id) is None
+        assert account_status(state, new.id) == "saved"
+        assert len(pw.contexts) == 1
+
+    async def test_bulk_releases_its_context_when_closing_cannot_save_state(self, state, pw, monkeypatch):
+        state.browser.submit_pause_ms = 1
+        pw.default_page_hook = atomic_page_hook(inbox_url=MAILBOX_URL)
+        acc = add_account(state, "leakfix@atomicmail.io")
+        save_password(state, acc, TEST_PASSWORD)
+
+        async def failing_close(account_id, **kwargs):
+            raise BrowserError("Could not read the browser state: kept open.")
+
+        monkeypatch.setattr(state.browser, "close", failing_close)
+        with state.sessions() as db:
+            accounts = [account_service.get_account(db, acc.id)]
+            outcome = await session_service.auto_login_imported(db, state.browser, state.credentials, accounts)
+        assert outcome == {"signed_in": 1, "attention": 0}
+        assert state.browser.active() == []  # released, not left stuck in busy state
+        assert all(ctx.closed for ctx in pw.contexts)
+
+
 class TestCheckAndClose:
+    async def test_open_with_failed_navigation_navigates_again_on_retry(self, state, pw):
+        acc = add_account(state, "blankretry@atomicmail.io")
+        pw.default_page_hook = lambda page: setattr(page, "goto_error", RuntimeError("net::ERR_INTERNET_DISCONNECTED"))
+        with pytest.raises(BrowserError):
+            await open_fresh(state, acc.id)
+        page = state.browser.get(acc.id).page
+        assert page.url == "about:blank"
+        page.goto_error = None  # the network / site came back
+        page.goto_calls.clear()
+        result = await open_fresh(state, acc.id)
+        assert page.goto_calls == [MAILBOX_ENTRY_URL]
+        assert result["state"] == "auth_required"
+        assert page.bring_to_front_calls == 0
+
     async def test_check_without_context_raises(self, state):
         acc = add_account(state, "nocontext@atomicmail.io")
         with pytest.raises(BrowserError, match="No active browser context"):
@@ -628,17 +694,17 @@ class TestCheckAndClose:
         assert await session_service.close_account(acc, state.browser) is False
 
 
-def pw_filled(state) -> list:
-    ctx = state.browser.active()[0] if state.browser.active() else None
-    return ctx.page.filled if ctx is not None else []
-
-
 # --------------------------------------------------------------------------- web flow
 
 
 @pytest.fixture
 def web(make_client, pw, memory_keyring):
     with make_client(settings=make_settings(), browser_factory=pw, keyring_backend=memory_keyring) as client:
+        browser = client.app.state.amm.browser
+        browser.step_timeout_ms = 60
+        browser.settle_timeout_s = 0.05
+        browser.inbox_timeout_s = 0.05
+        browser.submit_pause_ms = 1
         yield client
 
 
@@ -646,16 +712,47 @@ def state_of(client):
     return client.app.state.amm
 
 
-def test_web_open_sets_not_logged_in_and_logs_events(web, pw):
+def test_web_open_without_credential_opens_the_browser_then_flashes_error(web, pw):
     state = state_of(web)
     acc = add_account(state, "web@atomicmail.io")
     resp = csrf_post(web, f"/sessions/{acc.id}/open")
     assert resp.status_code == 303
-    assert "level=error" not in resp.headers["location"]
+    msg, level = flash_params(resp)
+    assert level == "error" and "No stored credential" in msg
     assert get_account_row(state, acc.id).status == "not_logged_in"
     assert "login_initiated" in events_for(state, acc.id)
     assert "browser_opened" in events_for(state, acc.id)
+    assert "login_auto_started" not in events_for(state, acc.id)
     assert len(pw.launched) == 1
+
+
+def test_web_open_with_stored_credential_signs_in_automatically(web, pw):
+    state = state_of(web)
+    pw.default_page_hook = atomic_page_hook(inbox_url=MAILBOX_URL)
+    acc = add_account(state, "webopenauto@atomicmail.io")
+    save_password(state, acc, TEST_PASSWORD)
+    resp = csrf_post(web, f"/sessions/{acc.id}/open")
+    assert resp.status_code == 303
+    msg, level = flash_params(resp)
+    assert level == "success" and "Signed in with the stored credential" in msg
+    row = get_account_row(state, acc.id)
+    assert row.status == "logged_in" and row.last_login_at is not None
+    page = pw.last_context.page
+    assert (ATOMIC_USERNAME, "webopenauto@atomicmail.io") in page.filled
+    assert (ATOMIC_PASSWORD, TEST_PASSWORD) in page.filled
+    assert TEST_PASSWORD not in msg and TEST_PASSWORD not in resp.headers["location"]
+    assert_no_password_leak(state)
+
+
+def test_web_fill_route_and_button_are_removed(web):
+    state = state_of(web)
+    acc = add_account(state, "webfill@atomicmail.io")
+    resp = csrf_post(web, f"/sessions/{acc.id}/fill")
+    assert resp.status_code == 404
+    detail = csrf_get(web, f"/accounts/{acc.id}")
+    assert detail.status_code == 200
+    assert "Fill login form" not in detail.text
+    assert f'action="/sessions/{acc.id}/fill"' not in detail.text
 
 
 def test_web_check_transitions_to_logged_in_then_session_expired(web, pw):
@@ -675,35 +772,6 @@ def test_web_check_transitions_to_logged_in_then_session_expired(web, pw):
     csrf_post(web, f"/sessions/{acc.id}/check")
     assert get_account_row(state, acc.id).status == "session_expired"
     assert events_for(state, acc.id).count("session_expired") == 1
-
-
-def test_web_fill_with_stored_credential_never_leaks_password(web, pw):
-    state = state_of(web)
-    acc = add_account(state, "webfill@atomicmail.io")
-    save_password(state, acc, TEST_PASSWORD)
-    csrf_post(web, f"/sessions/{acc.id}/open")
-    resp = csrf_post(web, f"/sessions/{acc.id}/fill")
-    assert resp.status_code == 303
-    target = resp.headers["location"]
-    page = pw.last_context.page
-    assert (PASSWORD_SELECTOR, TEST_PASSWORD) in page.filled
-    # Follow the redirect target (and raw response text/location) and make sure no password leaks.
-    after = web.get(target)
-    assert TEST_PASSWORD not in resp.text
-    assert TEST_PASSWORD not in target
-    assert TEST_PASSWORD not in after.text
-    with state.sessions() as db:
-        assert all(TEST_PASSWORD not in r.message for r in db.scalars(select(ActivityLog)).all())
-
-
-def test_web_fill_without_credential_redirects_with_error(web):
-    state = state_of(web)
-    acc = add_account(state, "webnocred@atomicmail.io")
-    csrf_post(web, f"/sessions/{acc.id}/open")
-    resp = csrf_post(web, f"/sessions/{acc.id}/fill")
-    assert resp.status_code == 303
-    assert "level=error" in resp.headers["location"]
-    assert get_account_row(state, acc.id).status != "logged_in"
 
 
 def test_web_open_disabled_account_errors_and_keeps_status(web, pw):
@@ -794,9 +862,10 @@ def test_web_auto_login_requires_csrf(web, pw):
     acc = add_account(state, "autocsrf@atomicmail.io")
     save_password(state, acc, TEST_PASSWORD)
     csrf_post(web, f"/sessions/{acc.id}/open")
+    started = events_for(state, acc.id).count("login_auto_started")
     resp = web.post(f"/sessions/{acc.id}/login", data={}, follow_redirects=False)
     assert resp.status_code == 403
-    assert "login_auto_started" not in events_for(state, acc.id)
+    assert events_for(state, acc.id).count("login_auto_started") == started
 
 
 def test_web_auto_login_happy_path_redirects_with_success_and_no_password_leak(web, pw):
@@ -864,7 +933,7 @@ def test_web_auto_login_manual_pause_flashes_warning(web, pw):
     assert resp.status_code == 303
     msg, level = flash_params(resp)
     assert level == "warning"
-    assert "Paused for a manual step" in msg and "CAPTCHA / MFA" in msg
+    assert msg.startswith("Paused:") and "CAPTCHA / MFA" in msg
     assert events_for(state, acc.id)[-1] == "login_auto_paused"
 
 

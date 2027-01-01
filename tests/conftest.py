@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import re
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -312,6 +313,10 @@ class FakePage:
         # redirect target (logged_in_url when a session exists, else the sign-in page). No form shows while loading.
         self.settle_polls = 0
         self._pending_target: str | None = None
+        self.closed = False  # set when the page/window was closed
+
+    def is_closed(self) -> bool:  # matches Playwright's synchronous Page.is_closed()
+        return self.closed
 
     def clicked(self, name: str) -> None:
         self.clicks.append(name)
@@ -412,20 +417,25 @@ class _ExpectPage:
 
 
 class FakeContext:
-    """Matches the slice of Playwright's BrowserContext used by BrowserService."""
+    """Matches the slice of Playwright's non-persistent BrowserContext used by BrowserService."""
 
     def __init__(
         self,
-        user_data_dir: str,
         *,
         url: str = "about:blank",
         has_password: bool = True,
         logged_in_url: str | None = None,
         login_url: str = LOGIN_URL,
+        restore_state: dict | None = None,
     ):
-        self.user_data_dir = user_data_dir
         self.logged_in_url = logged_in_url
         self.login_url = login_url
+        self.restore_state = restore_state  # the storage_state passed to new_context(), if any
+        self.saved_storage: dict = (
+            {"cookies": [], "origins": []} if restore_state is None else copy.deepcopy(restore_state)
+        )
+        self.storage_state_calls: list = []  # values of indexed_db= passed to storage_state()
+        self.storage_state_error: Exception | None = None
         self.page_hook = None
         self.pages: list[FakePage] = [self.make_page(url, has_password=has_password)]
         self.closed = False
@@ -466,6 +476,8 @@ class FakeContext:
     async def close(self) -> None:
         self.closed = True
         self.close_calls += 1
+        for page in self.pages:
+            page.closed = True
         for cb in list(self.close_callbacks):
             cb()
 
@@ -475,33 +487,82 @@ class FakeContext:
     def expect_page(self, timeout: int | None = None) -> _ExpectPage:
         return _ExpectPage(self, timeout)
 
+    async def storage_state(self, *, indexed_db: bool | None = None, **kwargs) -> dict:
+        self.storage_state_calls.append(indexed_db)
+        if self.storage_state_error is not None:
+            raise self.storage_state_error
+        return copy.deepcopy(self.saved_storage)
+
+
+class FakeBrowser:
+    """One shared Chromium process: launches isolated contexts via new_context()."""
+
+    def __init__(self, playwright: FakePlaywright, options: dict):
+        self._pw = playwright
+        self.options = options
+        self.closed = False
+        self.close_calls = 0
+        self.connected = True
+        self.new_context_calls: list[dict] = []
+        self.disconnect_callbacks: list = []
+
+    def is_connected(self) -> bool:
+        return self.connected and not self.closed
+
+    def on(self, event: str, callback) -> None:
+        if event == "disconnected":
+            self.disconnect_callbacks.append(callback)
+
+    async def new_context(self, **options) -> FakeContext:
+        if not self.is_connected():
+            raise RuntimeError("Target page, context or browser has been closed")
+        self.new_context_calls.append(options)
+        restore_state = options.get("storage_state")
+        if self._pw.context_factory is not None:
+            context = self._pw.context_factory(**options)
+            context.restore_state = restore_state
+        else:
+            context = self._pw.make_default_context(**options)
+        self._pw.contexts.append(context)
+        return context
+
+    async def close(self) -> None:
+        self.closed = True
+        self.close_calls += 1
+        self.connected = False
+        for cb in list(self.disconnect_callbacks):
+            cb()
+
+    def crash(self) -> None:
+        """Simulate the shared browser process dying unexpectedly."""
+        self.connected = False
+        for cb in list(self.disconnect_callbacks):
+            cb()
+
 
 class FakeBrowserType:
     def __init__(self, playwright: FakePlaywright):
         self._pw = playwright
 
-    async def launch_persistent_context(self, **options) -> FakeContext:
+    async def launch(self, **options) -> FakeBrowser:
         self._pw.launched.append(options)
         if self._pw.launch_error is not None:
             raise self._pw.launch_error
-        if self._pw.context_factory is not None:
-            context = self._pw.context_factory(**options)
-        else:
-            context = self._pw.make_default_context(**options)
-        context.user_data_dir = options.get("user_data_dir", "")
-        self._pw.contexts.append(context)
-        return context
+        browser = FakeBrowser(self._pw, options)
+        self._pw.browsers.append(browser)
+        return browser
 
 
 class FakePlaywright:
     """Async-callable factory used as `browser_factory`; also exposes knobs for the fake page state."""
 
     def __init__(self) -> None:
-        self.launched: list[dict] = []
+        self.launched: list[dict] = []  # options passed to chromium.launch()
+        self.browsers: list[FakeBrowser] = []
         self.contexts: list[FakeContext] = []
         self.launch_error: Exception | None = None
         self.context_factory = None
-        # Default page state for newly launched contexts; tests flip these before opening a session.
+        # Default page state for newly created contexts; tests flip these before opening a session.
         self.page_url = "about:blank"
         self.has_password = True
         self.logged_in_url: str | None = None
@@ -522,17 +583,22 @@ class FakePlaywright:
 
     def make_default_context(self, **options) -> FakeContext:
         context = FakeContext(
-            options.get("user_data_dir", ""),
             url=self.page_url,
             has_password=self.has_password,
             logged_in_url=self.logged_in_url,
             login_url=self.login_url,
+            restore_state=options.get("storage_state"),
         )
         context.page_hook = self.default_page_hook
         for page in context.pages:
             if self.default_page_hook is not None:
                 self.default_page_hook(page)
         return context
+
+    @property
+    def browser(self) -> FakeBrowser:
+        assert self.browsers, "no browser was launched"
+        return self.browsers[-1]
 
     @property
     def last_context(self) -> FakeContext:

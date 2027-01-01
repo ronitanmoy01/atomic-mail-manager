@@ -1,9 +1,9 @@
-"""BrowserService against the fake Playwright: profile isolation, eviction, sweep, classification, filling."""
+"""BrowserService against the fake Playwright: shared browser, isolated contexts, encrypted state, eviction, sweep, classification."""
 
 from __future__ import annotations
 
+import json
 import time
-from pathlib import Path
 
 import pytest
 from conftest import (
@@ -12,27 +12,29 @@ from conftest import (
     MAILBOX_LOADING_URL,
     MAILBOX_URL,
     SIGNIN_URL,
+    FakeBrowser,
     FakePlaywright,
     make_settings,
 )
 
+from app.security import MasterKey
 from app.services.browser_service import (
     BrowserService,
+    approved_credential_origin,
     classify_page,
     host_matches,
     inbox_loaded,
     mailbox_settled,
 )
+from app.services.browser_state import BrowserStateStore, delete_state_file, state_path
 from app.services.errors import BrowserError
 
 INBOX_URL = "https://atomicmail.io/app/inbox"
 
 
 @pytest.fixture
-def profiles_dir(tmp_path) -> Path:
-    d = tmp_path / "profiles"
-    d.mkdir()
-    return d
+def state_store(tmp_path) -> BrowserStateStore:
+    return BrowserStateStore(tmp_path / "states", MasterKey(tmp_path / "master.key"))
 
 
 @pytest.fixture
@@ -41,8 +43,8 @@ def fake_pw() -> FakePlaywright:
 
 
 @pytest.fixture
-def browser(profiles_dir, fake_pw) -> BrowserService:
-    return BrowserService(profiles_dir, make_settings(browser_headless=True), playwright_factory=fake_pw)
+def browser(state_store, fake_pw) -> BrowserService:
+    return BrowserService(state_store, make_settings(browser_headless=True), playwright_factory=fake_pw)
 
 
 # --------------------------------------------------------------------------- pure helpers
@@ -168,20 +170,56 @@ class TestHostMatches:
 
 
 class TestOpen:
-    async def test_open_creates_profile_dir_and_launches_with_exact_user_data_dir(self, browser, profiles_dir, fake_pw):
+    async def test_open_launches_one_shared_browser_and_an_isolated_context(self, browser, fake_pw, state_store):
         ctx = await browser.open(1, "account_001")
-        expected_dir = profiles_dir / "account_001"
-        assert expected_dir.is_dir()
         assert len(fake_pw.launched) == 1
         options = fake_pw.launched[0]
-        assert options["user_data_dir"] == str(expected_dir)
         assert options["headless"] is True
         assert options["args"] == ["--no-first-run", "--no-default-browser-check"]
-        assert "executable_path" not in options
+        assert "user_data_dir" not in options  # no persistent Chromium profile per account
+        assert len(fake_pw.browsers) == 1
+        assert fake_pw.browsers[0].new_context_calls == [{}]  # no saved state yet
         assert ctx.account_id == 1
         assert ctx.context is fake_pw.contexts[0]
         assert ctx.page is fake_pw.contexts[0].pages[0]
         assert ctx.opened_at <= ctx.last_used
+        assert ctx.state_restored is False
+        assert not state_store.exists("account_001")  # nothing written until state is saved
+
+    async def test_page_close_event_re_attaches_or_forgets_the_context(self, browser, fake_pw):
+        first = await browser.open(1, "account_001")
+        extra = await first.context.new_page()
+        # The tracked tab closes but the context still has another tab: re-attach to it.
+        first.page.closed = True
+        browser._page_closed(first, first.page)
+        assert browser.get(1) is first
+        assert first.page is extra and first.page.closed is False
+        # The last tab closes: the context is forgotten (no longer shown as "browser open").
+        extra.closed = True
+        first.context.pages[:] = []
+        browser._page_closed(first, extra)
+        assert browser.get(1) is None
+
+    async def test_is_alive_false_after_window_close(self, browser, fake_pw):
+        ctx = await browser.open(1, "account_001")
+        assert browser.is_alive(1) is True
+        ctx.page.closed = True
+        assert browser.is_alive(1) is False
+        assert browser.is_alive(99) is False
+
+    async def test_open_after_the_window_was_closed_opens_a_fresh_context(self, browser, fake_pw):
+        first = await browser.open(1, "account_001")
+        first.page.url = MAILBOX_URL
+        first.context.saved_storage = {"cookies": [{"name": "sid", "value": "acct-1-session"}], "origins": []}
+        await browser.save_state(1)
+        # The user closes the window: the page is closed even if no close event reached us.
+        first.page.closed = True
+        again = await browser.open(1, "account_001")
+        assert again is not first
+        assert again.page.closed is False
+        assert again.state_restored is True  # saved state is restored from the encrypted file
+        assert browser.get(1) is again
+        assert len(fake_pw.launched) == 1  # the shared browser was still running
 
     async def test_repeated_open_reuses_launched_context(self, browser, fake_pw):
         first = await browser.open(1, "account_001")
@@ -193,16 +231,18 @@ class TestOpen:
         assert fake_pw.start_calls == 1
         assert len(browser.active()) == 1
 
-    async def test_two_accounts_get_distinct_contexts_and_dirs(self, browser, fake_pw, profiles_dir):
-        a = await browser.open(1, "account_001")
-        b = await browser.open(2, "account_002")
+    async def test_two_accounts_get_distinct_contexts_from_one_browser(self, browser, fake_pw, state_store):
+        await browser.open(1, "account_001")
+        a = browser.get(1)
+        await browser.open(2, "account_002")
+        b = browser.get(2)
         assert a.context is not b.context
         assert a.page is not b.page
-        assert a.context.user_data_dir == str(profiles_dir / "account_001")
-        assert b.context.user_data_dir == str(profiles_dir / "account_002")
-        assert a.context.user_data_dir != b.context.user_data_dir
-        assert (profiles_dir / "account_001").is_dir() and (profiles_dir / "account_002").is_dir()
+        assert a.context.pages[0] is not b.context.pages[0]
+        assert len(fake_pw.launched) == 1  # one shared Chromium process
+        assert len(fake_pw.browsers[0].new_context_calls) == 2
         assert {c.account_id for c in browser.active()} == {1, 2}
+        assert not state_store.exists("account_001") and not state_store.exists("account_002")
 
     async def test_get_returns_none_for_unknown_and_touch_is_noop(self, browser):
         assert browser.get(42) is None
@@ -217,40 +257,87 @@ class TestOpen:
         b.last_used = a.last_used + 100
         assert [c.account_id for c in browser.active()] == [2, 1]
 
-    async def test_open_missing_executable_raises_without_launching(self, profiles_dir, fake_pw):
-        settings = make_settings(browser_headless=True, browser_executable=str(profiles_dir / "nope" / "chrome.exe"))
-        browser = BrowserService(profiles_dir, settings, playwright_factory=fake_pw)
+    async def test_open_missing_executable_raises_without_launching(self, state_store, tmp_path, fake_pw):
+        settings = make_settings(browser_headless=True, browser_executable=str(tmp_path / "nope" / "chrome.exe"))
+        browser = BrowserService(state_store, settings, playwright_factory=fake_pw)
         with pytest.raises(BrowserError, match="Browser executable not found"):
             await browser.open(1, "account_001")
         assert fake_pw.launched == []
         assert fake_pw.start_calls == 0
         assert browser.active() == []
 
-    async def test_open_with_existing_executable_passes_executable_path(self, profiles_dir, fake_pw, tmp_path):
+    async def test_open_with_existing_executable_passes_executable_path(self, state_store, fake_pw, tmp_path):
         exe = tmp_path / "chrome.exe"
         exe.write_bytes(b"")
         browser = BrowserService(
-            profiles_dir, make_settings(browser_headless=True, browser_executable=str(exe)), playwright_factory=fake_pw
+            state_store, make_settings(browser_headless=True, browser_executable=str(exe)), playwright_factory=fake_pw
         )
         await browser.open(1, "account_001")
         assert fake_pw.launched[0]["executable_path"] == str(exe)
+        assert len(fake_pw.launched) == 1  # the configured executable is used as-is, no fallback
 
-    async def test_open_launch_failure_becomes_browser_error(self, browser, fake_pw):
+    async def test_open_launch_failure_becomes_browser_error(self, browser, fake_pw, monkeypatch):
+        monkeypatch.setattr("app.services.browser_service.installed_browser_paths", lambda: [])
         fake_pw.launch_error = RuntimeError("Executable doesn't exist at ...\nsecond line")
-        with pytest.raises(BrowserError, match="Playwright Chromium is not installed"):
+        with pytest.raises(BrowserError, match="Could not start browser: Executable doesn't exist"):
             await browser.open(1, "account_001")
         assert browser.active() == []
         fake_pw.launch_error = RuntimeError("boom\nmore detail")
         with pytest.raises(BrowserError, match="Could not start browser: boom"):
             await browser.open(1, "account_001")
 
+    async def test_bundled_launch_failure_falls_back_to_an_installed_browser(self, state_store, fake_pw, monkeypatch):
+        chrome = state_store.states_dir / "chrome.exe"
+        chrome.parent.mkdir(parents=True, exist_ok=True)
+        chrome.write_bytes(b"")
+        monkeypatch.setattr("app.services.browser_service.installed_browser_paths", lambda: [chrome])
+        calls: list[dict] = []
+
+        class Type:
+            async def launch(self, **options):
+                calls.append(options)
+                if "executable_path" not in options:
+                    raise RuntimeError("BrowserType.launch: Target page, context or browser has been closed")
+                return FakeBrowser(fake_pw, options)
+
+        class PW:
+            chromium = Type()
+
+            async def stop(self):
+                pass
+
+        pw = PW()
+        browser = BrowserService(state_store, make_settings(browser_headless=False), playwright_factory=lambda: _coro(pw))
+        ctx = await browser.open(1, "account_001")
+        assert ctx is not None
+        assert calls[0].get("executable_path") is None
+        assert calls[1]["executable_path"] == str(chrome)
+        assert calls[1]["headless"] is False
+
+    async def test_all_launch_attempts_failing_reports_actionable_error(self, state_store, fake_pw, monkeypatch):
+        chrome = state_store.states_dir / "chrome.exe"
+        chrome.parent.mkdir(parents=True, exist_ok=True)
+        chrome.write_bytes(b"")
+        monkeypatch.setattr("app.services.browser_service.installed_browser_paths", lambda: [chrome])
+        fake_pw.launch_error = RuntimeError(
+            "BrowserType.launch: Target page, context or browser has been closed\nCall log: ..."
+        )
+        browser = BrowserService(state_store, make_settings(browser_headless=False), playwright_factory=fake_pw)
+        with pytest.raises(BrowserError) as info:
+            await browser.open(1, "account_001")
+        message = str(info.value)
+        assert "Could not start browser: BrowserType.launch: Target page, context or browser has been closed" in message
+        assert "Browser executable in Settings" in message
+        assert len(fake_pw.launched) == 2  # bundled Chromium, then the installed browser
+        assert fake_pw.browsers == []
+
     async def test_factory_used_only_once(self, browser, fake_pw):
         await browser.open(1, "account_001")
         await browser.open(2, "account_002")
         assert fake_pw.start_calls == 1
 
-    async def test_headless_flag_follows_settings(self, profiles_dir, fake_pw):
-        browser = BrowserService(profiles_dir, make_settings(browser_headless=False), playwright_factory=fake_pw)
+    async def test_headless_flag_follows_settings(self, state_store, fake_pw):
+        browser = BrowserService(state_store, make_settings(browser_headless=False), playwright_factory=fake_pw)
         await browser.open(1, "account_001")
         assert fake_pw.launched[0]["headless"] is False
 
@@ -262,29 +349,35 @@ class TestOpen:
 
 
 class TestEviction:
-    async def test_max_active_contexts_evicts_oldest(self, profiles_dir, fake_pw):
+    async def test_max_active_contexts_evicts_oldest_and_saves_its_state(self, state_store, fake_pw):
         settings = make_settings(browser_headless=True, max_active_contexts=2)
-        browser = BrowserService(profiles_dir, settings, playwright_factory=fake_pw)
+        browser = BrowserService(state_store, settings, playwright_factory=fake_pw)
         a = await browser.open(1, "account_001")
         b = await browser.open(2, "account_002")
+        saved = {"cookies": [{"name": "sid", "value": "acct-1-session"}], "origins": []}
+        a.context.saved_storage = saved
         a.last_used = b.last_used - 50  # make #1 clearly the LRU one
         old_ctx = a.context
         c = await browser.open(3, "account_003")
 
         assert old_ctx.closed is True
+        assert old_ctx.storage_state_calls == [True]  # saved (with IndexedDB) before the context closed
+        assert state_store.exists("account_001")
         assert browser.get(1) is None
         assert {x.account_id for x in browser.active()} == {2, 3}
         assert b.context.closed is False and c.context.closed is False
-        assert (profiles_dir / "account_001").is_dir()  # profile kept for re-use
-        assert len(fake_pw.launched) == 3
+        assert len(fake_pw.launched) == 1  # all three contexts share one browser
 
-        # Re-opening evicted account launches a fresh context on the same dir.
+        # Re-opening the evicted account restores its saved state into a fresh context.
         again = await browser.open(1, "account_001")
         assert again.context is not old_ctx
-        assert fake_pw.launched[-1]["user_data_dir"] == str(profiles_dir / "account_001")
+        assert again.state_restored is True
+        assert again.context.restore_state == saved
+        assert fake_pw.browsers[0].new_context_calls[-1] == {"storage_state": saved}
+        assert len(fake_pw.launched) == 1
 
-    async def test_eviction_order_uses_last_used_not_open_order(self, profiles_dir, fake_pw):
-        browser = BrowserService(profiles_dir, make_settings(browser_headless=True, max_active_contexts=2), playwright_factory=fake_pw)
+    async def test_eviction_order_uses_last_used_not_open_order(self, state_store, fake_pw):
+        browser = BrowserService(state_store, make_settings(browser_headless=True, max_active_contexts=2), playwright_factory=fake_pw)
         a = await browser.open(1, "account_001")
         b = await browser.open(2, "account_002")
         a.last_used = b.last_used + 50  # #1 is now freshest
@@ -293,8 +386,16 @@ class TestEviction:
         assert browser.get(2) is None
         assert b.context.closed is True
 
-    async def test_max_one_keeps_only_latest(self, profiles_dir, fake_pw):
-        browser = BrowserService(profiles_dir, make_settings(browser_headless=True, max_active_contexts=1), playwright_factory=fake_pw)
+    async def test_busy_open_never_evicts_a_context_at_the_limit(self, state_store, fake_pw):
+        browser = BrowserService(state_store, make_settings(browser_headless=True, max_active_contexts=1), playwright_factory=fake_pw)
+        first = await browser.open(1, "account_001")
+        with pytest.raises(BrowserError, match="Browser session limit"):
+            await browser.open(2, "account_002", busy=True)
+        assert browser.get(1) is first and first.context.closed is False  # the user's context was not evicted
+        assert browser.get(2) is None
+
+    async def test_max_one_keeps_only_latest(self, state_store, fake_pw):
+        browser = BrowserService(state_store, make_settings(browser_headless=True, max_active_contexts=1), playwright_factory=fake_pw)
         await browser.open(1, "account_001")
         second = await browser.open(2, "account_002")
         assert browser.get(1) is None and browser.get(2) is second
@@ -327,16 +428,69 @@ class TestEviction:
 
 
 class TestCloseAndSweep:
-    async def test_close_returns_true_and_closes_context_keeps_dir(self, browser, profiles_dir, fake_pw):
+    async def test_close_saves_state_encrypted_and_closes_context(self, browser, state_store, fake_pw):
         ctx = await browser.open(1, "account_001")
+        ctx.context.saved_storage = {
+            "cookies": [{"name": "sid", "value": "Dummy-Cookie-Value-1", "domain": "atomicmail.io"}],
+            "origins": [{"origin": "https://atomicmail.io", "localStorage": [{"name": "pref", "value": "x"}]}],
+        }
         assert await browser.close(1) is True
         assert ctx.context.closed is True
+        assert ctx.context.storage_state_calls == [True]  # includes IndexedDB
         assert browser.get(1) is None
         assert browser.active() == []
-        assert (profiles_dir / "account_001").is_dir()
+        path = state_store.path_for("account_001")
+        assert path.is_file()
+        raw = path.read_text(encoding="utf-8")
+        assert "Dummy-Cookie-Value-1" not in raw  # encrypted at rest, no plaintext cookie/localStorage
+        assert "atomicmail.io" not in raw
+        assert json.loads(raw)["format"] == "amm-browser-state"
+        assert list(path.parent.glob("*.tmp")) == []  # atomic write left no temp file behind
 
     async def test_close_unknown_returns_false(self, browser):
         assert await browser.close(99) is False
+
+    async def test_release_drops_the_context_without_saving_again(self, browser, state_store):
+        ctx = await browser.open(1, "account_001")
+        ctx.context.storage_state_error = RuntimeError("Page crashed")
+        assert await browser.release(1) is True
+        assert ctx.context.closed is True
+        assert ctx.context.storage_state_calls == []  # no second save attempt
+        assert browser.get(1) is None
+        assert not state_store.exists("account_001")
+        assert await browser.release(1) is False
+
+    async def test_close_keeps_context_open_when_state_cannot_be_saved(self, browser, state_store):
+        ctx = await browser.open(1, "account_001")
+        ctx.context.storage_state_error = RuntimeError("Page crashed")
+        with pytest.raises(BrowserError, match="kept open"):
+            await browser.close(1)
+        assert ctx.context.closed is False
+        assert browser.get(1) is ctx
+        assert state_store.exists("account_001") is False
+
+    async def test_clear_cookies_drops_only_that_accounts_saved_state(self, browser, state_store):
+        ctx = await browser.open(1, "account_001")
+        await browser.open(2, "account_002")
+        await browser.save_state(1)
+        await browser.save_state(2)
+        assert state_store.exists("account_001") and state_store.exists("account_002")
+        assert await browser.clear_cookies(1) is True
+        assert ctx.context.clear_cookies_calls == 1
+        assert state_store.exists("account_001") is False
+        assert state_store.exists("account_002") is True
+        assert await browser.clear_cookies(99) is False
+
+    async def test_reopen_drops_dead_context_and_relaunches_a_crashed_browser(self, browser, state_store, fake_pw):
+        first = await browser.open(1, "account_001")
+        first.context.saved_storage = {"cookies": [{"name": "sid", "value": "acct-1-session"}], "origins": []}
+        await browser.save_state(1)
+        fake_pw.browser.crash()
+        again = await browser.reopen(1, "account_001")
+        assert again is not first
+        assert again.state_restored is True
+        assert len(fake_pw.launched) == 2
+        assert browser.get(1) is again
 
     async def test_close_forgets_context_even_if_context_close_raises(self, browser, fake_pw):
         ctx = await browser.open(1, "account_001")
@@ -348,16 +502,44 @@ class TestCloseAndSweep:
         assert await browser.close(1) is True
         assert browser.get(1) is None
 
-    async def test_close_all_closes_everything_and_stops_playwright(self, browser, fake_pw, profiles_dir):
+    async def test_close_all_saves_every_state_closes_everything_and_stops_playwright(self, browser, fake_pw, state_store):
         a = await browser.open(1, "account_001")
         b = await browser.open(2, "account_002")
         await browser.close_all()
         assert a.context.closed and b.context.closed
+        assert a.context.storage_state_calls == [True] and b.context.storage_state_calls == [True]
         assert browser.active() == []
         assert fake_pw.stopped is True
         assert fake_pw.stop_calls == 1
         assert browser._pw is None
-        assert (profiles_dir / "account_001").is_dir() and (profiles_dir / "account_002").is_dir()
+        assert state_store.exists("account_001") and state_store.exists("account_002")
+
+    async def test_close_all_reports_state_save_failure_as_browser_error(self, state_store, fake_pw):
+        browser = BrowserService(state_store, make_settings(browser_headless=True), playwright_factory=fake_pw)
+        a = await browser.open(1, "account_001")
+        b = await browser.open(2, "account_002")
+        a.context.storage_state_error = RuntimeError("Page crashed")
+        with pytest.raises(BrowserError, match="browser state could not be saved for 1 account"):
+            await browser.close_all()
+        assert a.context.closed and b.context.closed
+        assert browser.active() == []
+        assert state_store.exists("account_001") is False
+        assert state_store.exists("account_002") is True
+
+    async def test_browser_crash_drops_contexts_and_next_open_relaunches_and_restores(self, browser, fake_pw, state_store):
+        ctx = await browser.open(1, "account_001")
+        saved = {"cookies": [{"name": "sid", "value": "acct-1-session"}], "origins": []}
+        ctx.context.saved_storage = saved
+        await browser.save_state(1)
+        fake_pw.browser.crash()
+        assert browser.get(1) is None
+        assert browser.active() == []
+        again = await browser.open(1, "account_001")
+        assert again is not ctx
+        assert again.state_restored is True
+        assert again.context.restore_state == saved
+        assert len(fake_pw.launched) == 2  # the shared browser was relaunched
+        assert len(fake_pw.browsers) == 2
 
     async def test_close_all_without_launch_is_noop(self, browser, fake_pw):
         await browser.close_all()
@@ -374,7 +556,7 @@ class TestCloseAndSweep:
         await browser.close_all()
         assert browser.active() == []
 
-    async def test_sweep_inactive_closes_only_stale_contexts(self, browser, fake_pw):
+    async def test_sweep_inactive_closes_only_stale_contexts(self, browser, fake_pw, state_store):
         timeout = browser.settings.session_inactivity_timeout_min
         stale = await browser.open(1, "account_001")
         fresh = await browser.open(2, "account_002")
@@ -382,10 +564,25 @@ class TestCloseAndSweep:
         closed = await browser.sweep_inactive()
         assert closed == [1]
         assert stale.context.closed is True
+        assert stale.context.storage_state_calls == [True]  # state saved before the idle context closed
+        assert state_store.exists("account_001") and not state_store.exists("account_002")
         assert browser.get(1) is None
         assert fresh.context.closed is False
         assert browser.get(2) is fresh
         assert [c.account_id for c in browser.active()] == [2]
+
+    async def test_sweep_keeps_a_context_open_when_its_state_cannot_be_saved(self, browser, state_store):
+        timeout = browser.settings.session_inactivity_timeout_min
+        stale = await browser.open(1, "account_001")
+        fresh = await browser.open(2, "account_002")
+        stale.last_used = time.time() - timeout * 60 - 5
+        stale.context.storage_state_error = RuntimeError("Page crashed")
+        with pytest.raises(BrowserError, match="could not save the rest"):
+            await browser.sweep_inactive()
+        assert stale.context.closed is False
+        assert browser.get(1) is stale
+        assert state_store.exists("account_001") is False
+        assert fresh.context.closed is False
 
     async def test_sweep_boundary_keeps_contexts_exactly_at_cutoff(self, browser):
         ctx = await browser.open(1, "account_001")
@@ -422,8 +619,8 @@ class TestGotoLogin:
         assert ctx.page.goto_calls == [MAILBOX_ENTRY_URL]
         assert ctx.page.url == SIGNIN_URL
 
-    async def test_goto_login_with_valid_session_lands_on_mailbox_without_filling(self, browser, fake_pw, profiles_dir):
-        b = BrowserService(profiles_dir, make_settings(browser_headless=True), playwright_factory=fake_pw)
+    async def test_goto_login_with_valid_session_lands_on_mailbox_without_filling(self, browser, fake_pw, state_store):
+        b = BrowserService(state_store, make_settings(browser_headless=True), playwright_factory=fake_pw)
         b.settle_timeout_s = 0.1
         fake_pw.use_logged_in_inbox()
         fake_pw.default_page_hook = lambda page: setattr(page, "settle_polls", 2)
@@ -434,8 +631,8 @@ class TestGotoLogin:
         assert page.goto_calls == [MAILBOX_ENTRY_URL]
         assert page.filled == [] and page.clicks == []
 
-    async def test_goto_login_waits_while_the_site_is_routing(self, browser, fake_pw, profiles_dir):
-        b = BrowserService(profiles_dir, make_settings(browser_headless=True), playwright_factory=fake_pw)
+    async def test_goto_login_waits_while_the_site_is_routing(self, browser, fake_pw, state_store):
+        b = BrowserService(state_store, make_settings(browser_headless=True), playwright_factory=fake_pw)
         b.settle_timeout_s = 5
         fake_pw.use_logged_in_inbox()
         fake_pw.default_page_hook = lambda page: setattr(page, "settle_polls", 3)
@@ -444,8 +641,8 @@ class TestGotoLogin:
         assert ctx.page.url == MAILBOX_URL  # left the /app/mailbox/loading route before returning
         assert await b.classify(ctx) == "logged_in"
 
-    async def test_goto_login_gives_up_when_the_site_never_finishes_routing(self, browser, fake_pw, profiles_dir):
-        b = BrowserService(profiles_dir, make_settings(browser_headless=True), playwright_factory=fake_pw)
+    async def test_goto_login_gives_up_when_the_site_never_finishes_routing(self, browser, fake_pw, state_store):
+        b = BrowserService(state_store, make_settings(browser_headless=True), playwright_factory=fake_pw)
         b.settle_timeout_s = 0.05
         fake_pw.has_password = False
         fake_pw.default_page_hook = lambda page: setattr(page, "settle_polls", 1000)
@@ -454,11 +651,11 @@ class TestGotoLogin:
         assert page.url == MAILBOX_LOADING_URL
         assert await b.classify(ctx) == "auth_required"  # still loading is not "logged in"
 
-    async def test_mailbox_entry_and_signin_urls(self, profiles_dir, fake_pw):
-        b = BrowserService(profiles_dir, make_settings(login_url="https://atomicmail.io/"), playwright_factory=fake_pw)
+    async def test_mailbox_entry_and_signin_urls(self, state_store, fake_pw):
+        b = BrowserService(state_store, make_settings(login_url="https://atomicmail.io/"), playwright_factory=fake_pw)
         assert b.mailbox_url() == MAILBOX_ENTRY_URL and b.entry_url() == MAILBOX_ENTRY_URL
         assert b.signin_url() == SIGNIN_URL
-        other = BrowserService(profiles_dir, make_settings(login_url="https://example.com/login"), playwright_factory=fake_pw)
+        other = BrowserService(state_store, make_settings(login_url="https://example.com/login"), playwright_factory=fake_pw)
         assert other.mailbox_url() == "" and other.entry_url() == "https://example.com/login"
 
     async def test_goto_login_with_password_field_stays(self, browser):
@@ -468,9 +665,9 @@ class TestGotoLogin:
         assert page.filled == []
 
     @pytest.fixture
-    def other_site(self, profiles_dir, fake_pw):
+    def other_site(self, state_store, fake_pw):
         """A non-Atomic-Mail configured URL still uses the generic landing-page path."""
-        b = BrowserService(profiles_dir, make_settings(login_url="https://example.com/", browser_headless=True), playwright_factory=fake_pw)
+        b = BrowserService(state_store, make_settings(login_url="https://example.com/", browser_headless=True), playwright_factory=fake_pw)
         b.settle_timeout_s = 0.05
         return b
 
@@ -518,7 +715,7 @@ class TestGotoLogin:
             await browser.goto_login(ctx)
 
 
-class TestClassifyAndFill:
+class TestClassify:
     async def test_classify_reads_current_page(self, browser, fake_pw):
         ctx = await browser.open(1, "account_001")
         assert await browser.classify(ctx) == "auth_required"
@@ -529,28 +726,23 @@ class TestClassifyAndFill:
         ctx.page.has_password = True
         assert await browser.classify(ctx) == "auth_required"
 
-    async def test_fill_credentials_fills_email_and_password(self, browser):
-        ctx = await browser.open(1, "account_001")
-        flags = await browser.fill_credentials(ctx, "alice@atomicmail.io", "s3cret")
-        assert flags == {"email": True, "password": True}
-        assert ctx.page.filled == [
-            ("input[type='email']:visible", "alice@atomicmail.io"),
-            ("input[type='password']:visible", "s3cret"),
-        ]
-
-    async def test_fill_credentials_without_visible_password_field_does_nothing(self, browser):
-        ctx = await browser.open(1, "account_001")
-        ctx.page.has_password = False
-        flags = await browser.fill_credentials(ctx, "alice@atomicmail.io", "s3cret")
-        assert flags == {"email": False, "password": False}
-        assert ctx.page.filled == []
-
-    async def test_fill_credentials_without_email_field_still_fills_password(self, browser):
-        ctx = await browser.open(1, "account_001")
-        ctx.page.email_field = False
-        flags = await browser.fill_credentials(ctx, "alice@atomicmail.io", "s3cret")
-        assert flags == {"email": False, "password": True}
-        assert ctx.page.filled == [("input[type='password']:visible", "s3cret")]
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            ("https://atomicmail.io/app/auth/sign-in", True),
+            ("https://www.atomicmail.io/app/auth/sign-in", True),
+            ("https://ATOMICMAIL.IO/app/auth/sign-in", True),
+            ("http://atomicmail.io/app/auth/sign-in", False),
+            ("https://atomicmail.io:8443/app/auth/sign-in", False),
+            ("https://atomicmail.io.evil.com/app/auth/sign-in", False),
+            ("https://evil.com/?next=https://atomicmail.io/app/auth/sign-in", False),
+            ("https://login.atomicmail.io/", False),
+            ("about:blank", False),
+            ("", False),
+        ],
+    )
+    def test_approved_credential_origin(self, url, expected):
+        assert approved_credential_origin(url) is expected
 
 
 # --------------------------------------------------------------------------- auto sign in (two-step form)
@@ -558,8 +750,8 @@ class TestClassifyAndFill:
 
 class TestAutoLogin:
     @pytest.fixture
-    def fast_browser(self, profiles_dir, fake_pw):
-        b = BrowserService(profiles_dir, make_settings(browser_headless=True), playwright_factory=fake_pw)
+    def fast_browser(self, state_store, fake_pw):
+        b = BrowserService(state_store, make_settings(browser_headless=True), playwright_factory=fake_pw)
         b.step_timeout_ms = 60
         b.inbox_timeout_s = 0.05
         b.nav_timeout_ms = 1000
@@ -598,6 +790,31 @@ class TestAutoLogin:
         result = await fast_browser.auto_login(ctx, "alice@atomicmail.io", "s3cret-pw")
         assert result["outcome"] == "logged_in"
         assert "close-popup" in ctx.page.clicks
+
+    async def test_a_close_button_on_its_own_is_not_an_open_mailbox(self, fast_browser, fake_pw):
+        # The sign-in page is still showing (no settled mailbox URL): a "Close" button must not count as logged in.
+        ctx = await self._open_atomic(fast_browser, fake_pw, popup_close_visible=True, inbox_url="")
+        result = await fast_browser.auto_login(ctx, "alice@atomicmail.io", "s3cret-pw")
+        assert result["outcome"] == "submitted"
+        assert "did not load" in result["message"]
+
+    async def test_blank_page_after_navigation_is_loaded_once_more(self, fast_browser, fake_pw):
+        ctx = await self._open_atomic(fast_browser, fake_pw)
+        page = ctx.page
+        real_goto = page.goto
+        calls = []
+
+        async def goto(url, wait_until=None, **kwargs):
+            calls.append(url)
+            if len(calls) == 1:
+                page.url = "about:blank"  # the first load left the tab blank
+                return
+            await real_goto(url, wait_until=wait_until, **kwargs)
+
+        page.goto = goto
+        result = await fast_browser.auto_login(ctx, "alice@atomicmail.io", "s3cret-pw")
+        assert result["outcome"] == "logged_in"
+        assert calls == [MAILBOX_ENTRY_URL, MAILBOX_ENTRY_URL]
 
     async def test_already_signed_in_does_not_type(self, fast_browser, fake_pw):
         ctx = await self._open_atomic(fast_browser, fake_pw, atomic_step=3)
@@ -656,8 +873,44 @@ class TestAutoLogin:
         ctx.page.goto = _noop_goto("https://example.com/signin", ctx.page)
         result = await fast_browser.auto_login(ctx, "alice@atomicmail.io", "s3cret-pw")
         assert result["outcome"] == "manual"
-        assert "Finish signing in manually" in result["message"]
+        assert "Finish the sign-in in the browser window" in result["message"]
         assert ctx.page.filled == []
+
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "http://atomicmail.io/app/auth/sign-in",
+            "https://atomicmail.io:8443/app/auth/sign-in",
+            "https://atomicmail.io.evil.com/app/auth/sign-in",
+        ],
+    )
+    async def test_auto_login_never_types_on_an_unapproved_origin(self, fast_browser, fake_pw, url):
+        ctx = await self._open_atomic(fast_browser, fake_pw)
+        ctx.page.goto = _noop_goto(url, ctx.page)
+        result = await fast_browser.auto_login(ctx, "alice@atomicmail.io", "s3cret-pw")
+        assert result["outcome"] == "manual"
+        assert "Finish the sign-in in the browser window" in result["message"]
+        assert ctx.page.filled == [] and ctx.page.clicks == []
+
+    async def test_origin_change_before_the_password_step_blocks_typing(self, fast_browser, fake_pw):
+        def hook(page):
+            page.atomic = True
+            original = page.clicked
+
+            def clicked(name):
+                original(name)
+                if name == "submit":
+                    page.url = "https://atomicmail.io.evil.com/app/auth/sign-in"
+
+            page.clicked = clicked
+
+        fake_pw.default_page_hook = hook
+        ctx = await fast_browser.open(1, "account_001")
+        result = await fast_browser.auto_login(ctx, "alice@atomicmail.io", "s3cret-pw")
+        assert result["outcome"] == "manual"
+        assert "left the HTTPS Atomic Mail sign-in origin" in result["message"]
+        assert "s3cret-pw" not in result["message"]
+        assert all(v != "s3cret-pw" for _, v in ctx.page.filled)
 
     async def test_inbox_not_detected_in_time_is_reported_unconfirmed(self, fast_browser, fake_pw):
         ctx = await self._open_atomic(fast_browser, fake_pw, inbox_url="")
@@ -704,9 +957,9 @@ class TestAutoLogin:
         assert "s3cret-pw" not in str(info.value)
 
     @pytest.mark.parametrize("configured", [SIGNIN_URL, "https://atomicmail.io/", MAILBOX_ENTRY_URL])
-    async def test_atomicmail_configured_urls_still_open_through_the_mailbox_entry(self, profiles_dir, fake_pw, configured):
+    async def test_atomicmail_configured_urls_still_open_through_the_mailbox_entry(self, state_store, fake_pw, configured):
         # The site does not route /app/auth/sign-in by session state, so Open always starts at the mailbox.
-        b = BrowserService(profiles_dir, make_settings(login_url=configured), playwright_factory=fake_pw)
+        b = BrowserService(state_store, make_settings(login_url=configured), playwright_factory=fake_pw)
         b.step_timeout_ms = 60
         b.inbox_timeout_s = 0.05
         b.submit_pause_ms = 1
@@ -716,12 +969,32 @@ class TestAutoLogin:
         assert result["outcome"] == "logged_in"
         assert ctx.page.goto_calls == [MAILBOX_ENTRY_URL]
 
-    async def test_other_configured_url_is_used_as_is(self, profiles_dir, fake_pw):
-        b = BrowserService(profiles_dir, make_settings(login_url="https://example.com/login"), playwright_factory=fake_pw)
+    async def test_other_configured_url_is_used_as_is(self, state_store, fake_pw):
+        b = BrowserService(state_store, make_settings(login_url="https://example.com/login"), playwright_factory=fake_pw)
         b.settle_timeout_s = 0.05
         ctx = await b.open(1, "account_001")
         await b.goto_login(ctx)
         assert ctx.page.goto_calls == ["https://example.com/login"]
+
+
+async def _coro(value):
+    return value
+
+
+def test_delete_state_file_only_removes_that_account(tmp_path):
+    states = tmp_path / "states"
+    states.mkdir()
+    one = state_path(states, "account_001")
+    two = state_path(states, "account_002")
+    one.write_bytes(b"one")
+    two.write_bytes(b"two")
+    assert delete_state_file(states, "account_001") is True
+    assert not one.exists()
+    assert two.exists()
+    assert delete_state_file(states, "account_001") is False
+    assert delete_state_file(states, "../account_002") is False
+    assert two.exists()
+    assert delete_state_file(states, "not-a-profile") is False
 
 
 def _noop_goto(url: str, page):

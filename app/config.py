@@ -39,7 +39,13 @@ class AppPaths(BaseModel):
         return self.data_dir / "security.json"
 
     @property
+    def states(self) -> Path:
+        """Encrypted per-account browser state files (one small file per account)."""
+        return self.data_dir / "browser_states"
+
+    @property
     def profiles(self) -> Path:
+        """Legacy per-account Chromium profile directories (old versions); removable from Settings."""
         return self.data_dir / "browser_profiles"
 
     @property
@@ -51,7 +57,7 @@ class AppPaths(BaseModel):
         return self.data_dir / "logs"
 
     def ensure(self) -> None:
-        for p in (self.data_dir, self.profiles, self.backups, self.logs):
+        for p in (self.data_dir, self.states, self.backups, self.logs):
             p.mkdir(parents=True, exist_ok=True)
 
 

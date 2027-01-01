@@ -7,7 +7,7 @@
 <div class="page-head">
   <div>
     <h1>{{ icon('download', 22) }} Export Accounts</h1>
-    <p class="sub">Download account metadata as a CSV or JSON file. Nothing is sent anywhere — the file is generated locally and saved by your browser.</p>
+    <p class="sub">Preview the selected accounts, then download them as CSV, JSON or TXT — with their stored passwords. Nothing is sent anywhere — the file is generated locally and saved by your browser.</p>
   </div>
   <div class="page-actions">
     <a class="btn" href="/import">{{ icon('upload', 16) }} Import accounts</a>
@@ -16,81 +16,136 @@
 </div>
 
 <div class="grid-main-side">
-  <section class="card" aria-labelledby="export-form-title">
-    <div class="card-head">
-      <h2 id="export-form-title">{{ icon('download', 17) }} Download metadata</h2>
-      <span class="count-pill">{{ counts.total|default(0) }} account{{ '' if counts.total|default(0) == 1 else 's' }}</span>
-    </div>
+  <div class="stack">
+    <section class="card" aria-labelledby="export-form-title">
+      <div class="card-head">
+        <h2 id="export-form-title">{{ icon('download', 17) }} Choose what to export</h2>
+        <span class="count-pill">{{ counts.total|default(0) }} account{{ '' if counts.total|default(0) == 1 else 's' }}</span>
+      </div>
 
-    <div class="alert alert-info" role="note" style="margin-bottom: 14px">
-      {{ icon('shield-check', 17) }}
-      <div>Passwords, credential references, browser data and session cookies are never exported. Use Settings → Encrypted backups for credentials.</div>
-    </div>
+      <div class="alert alert-warning" role="note" style="margin-bottom: 14px">
+        {{ icon('alert-triangle', 17) }}
+        <div><strong>Exports include the stored passwords in plain text.</strong> Anyone who opens the file can read them. Keep the file private and delete copies you no longer need.</div>
+      </div>
 
-    <form method="post" action="/export">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <div class="form-grid">
-        <div class="field">
-          <label class="field-label" for="export-group">Accounts to export</label>
-          <select class="select" id="export-group" name="group_id">
-            <option value="">All accounts ({{ counts.total|default(0) }})</option>
-            {% for g, n in groups %}
-            <option value="{{ g.id }}">{{ g.name }} ({{ n }})</option>
+      <form method="post" action="/export">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        {% if ids %}<input type="hidden" name="ids" value="{{ ids }}">{% endif %}
+        <div class="form-grid">
+          <div class="field">
+            <label class="field-label" for="export-group">Accounts to export</label>
+            <select class="select" id="export-group" name="group_id">
+              <option value="">All accounts ({{ counts.total|default(0) }})</option>
+              {% for g, n in groups %}
+              <option value="{{ g.id }}"{% if group_id == g.id|string %} selected{% endif %}>{{ g.name }} ({{ n }})</option>
+              {% endfor %}
+            </select>
+            <span class="field-hint">Choose one group to export only its accounts.{% if ids %} A selection of {{ preview.total }} account{{ '' if preview.total == 1 else 's' }} is loaded; picking a group narrows it further.{% endif %}</span>
+          </div>
+          <div class="field">
+            <label class="field-label" for="export-fmt">File format</label>
+            <select class="select" id="export-fmt" name="fmt">
+              <option value="csv"{% if fmt == 'csv' %} selected{% endif %}>CSV (.csv)</option>
+              <option value="json"{% if fmt == 'json' %} selected{% endif %}>JSON (.json)</option>
+              <option value="txt"{% if fmt == 'txt' %} selected{% endif %}>TXT (.txt)</option>
+            </select>
+            <span class="field-hint">CSV opens in any spreadsheet app; JSON is easier to process or re-import; TXT is one <code>email password</code> line per account, the same format the Import page accepts.</span>
+          </div>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary">{{ icon('eye', 16) }} Preview export</button>
+          <span class="small muted">Nothing is downloaded yet — review the preview below, then confirm.</span>
+        </div>
+      </form>
+
+      <div class="form-section">
+        <h3 style="margin-bottom: 8px">Exported fields</h3>
+        <div class="row">
+          <span class="chip">email</span>
+          <span class="chip">password</span>
+          <span class="chip">display_name</span>
+          <span class="chip">group</span>
+          <span class="chip">description</span>
+          <span class="chip">notes</span>
+          <span class="chip">favorite</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="card" aria-labelledby="export-preview-title">
+      <div class="card-head">
+        <div>
+          <h2 id="export-preview-title">{{ icon('eye', 17) }} Preview — nothing has been downloaded yet</h2>
+          <p class="card-sub">Format: <strong>{{ fmt|upper }}</strong> · {{ preview.total }} account{{ '' if preview.total == 1 else 's' }} · {{ preview.with_password }} with a stored password · {{ preview.without_password }} without one</p>
+        </div>
+      </div>
+
+      {% if preview.txt_space_risk %}
+      <div class="alert alert-warning" role="note" style="margin-bottom: 12px">
+        {{ icon('alert-triangle', 17) }}
+        <div><strong>TXT cannot hold a password that contains a space</strong> — the space ends the password field on re-import. Use CSV or JSON for these accounts.</div>
+      </div>
+      {% endif %}
+
+      {% if preview.rows %}
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr><th>Email</th><th>Display name</th><th>Group</th><th class="col-opt">Favorite</th><th>Password</th></tr>
+          </thead>
+          <tbody>
+            {% for r in preview.rows %}
+            <tr>
+              <td class="cell-email" title="{{ r.email }}">{{ r.email }}</td>
+              <td class="cell-wrap">{{ r.display_name or '—' }}</td>
+              <td>{% if r.group %}<span class="group-tag"><span class="group-dot"></span><span class="group-name">{{ r.group }}</span></span>{% else %}<span class="muted">—</span>{% endif %}</td>
+              <td class="col-opt">{% if r.favorite %}<span class="account-fav" title="Favorite">{{ icon('star', 15, 'icon-star-fill') }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+              <td>{% if r.has_password %}<span class="badge badge-logged-in">Included</span>{% else %}<span class="badge badge-not-logged-in">None stored</span>{% endif %}</td>
+            </tr>
             {% endfor %}
-          </select>
-          <span class="field-hint">Choose one group to export only its accounts.</span>
-        </div>
-        <div class="field">
-          <label class="field-label" for="export-fmt">File format</label>
-          <select class="select" id="export-fmt" name="fmt">
-            <option value="csv">CSV (.csv)</option>
-            <option value="json">JSON (.json)</option>
-          </select>
-          <span class="field-hint">CSV opens in any spreadsheet app; JSON is easier to process or re-import.</span>
-        </div>
+          </tbody>
+        </table>
       </div>
-      <div class="form-actions">
-        <button type="submit" class="btn btn-primary">{{ icon('download', 16) }} Download export</button>
-        <span class="small muted">The download starts immediately. The export is noted in the activity log.</span>
-      </div>
-    </form>
+      {% else %}
+      <p class="muted mt-3">No accounts match this selection.</p>
+      {% endif %}
 
-    <div class="form-section">
-      <h3 style="margin-bottom: 8px">Exported columns</h3>
-      <p class="small muted" style="margin-bottom: 8px">Each account is written with these fields and nothing else:</p>
-      <div class="row">
-        <span class="chip">email</span>
-        <span class="chip">display_name</span>
-        <span class="chip">group</span>
-        <span class="chip">description</span>
-        <span class="chip">notes</span>
-        <span class="chip">favorite</span>
+      <div class="form-actions">
+        <form method="post" action="/export/download" class="inline-form" data-confirm="Download {{ preview.total }} account{{ '' if preview.total == 1 else 's' }} as {{ fmt|upper }} with their stored passwords in plain text?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="fmt" value="{{ fmt }}">
+          {% if group_id %}<input type="hidden" name="group_id" value="{{ group_id }}">{% endif %}
+          {% if ids %}<input type="hidden" name="ids" value="{{ ids }}">{% endif %}
+          <button type="submit" class="btn btn-primary"{% if preview.total == 0 %} disabled title="Nothing to export"{% endif %}>{{ icon('download', 16) }} Download {{ fmt|upper }} with passwords</button>
+        </form>
+        <a class="btn btn-ghost" href="/export">Reset selection</a>
+        <span class="small muted">The download is noted in the activity log (count and format only).</span>
       </div>
-      <p class="small muted mt-3">A group-filtered export simply leaves out accounts that belong to other groups (and ungrouped ones).</p>
-    </div>
-  </section>
+      <p class="small muted mt-2">Password values are never shown on this page — only whether a stored password will be written into the file.</p>
+    </section>
+  </div>
 
   <div class="stack">
     <section class="card" aria-labelledby="export-counts-title">
       <div class="card-head"><h2 id="export-counts-title">{{ icon('bar-chart', 17) }} What is in your data</h2></div>
       <dl class="kv kv-tight">
         <dt>Total accounts</dt><dd><strong>{{ counts.total|default(0) }}</strong></dd>
-        <dt>With stored credentials</dt><dd><strong>{{ counts.with_credentials|default(0) }}</strong> — not exported</dd>
+        <dt>With stored credentials</dt><dd><strong>{{ counts.with_credentials|default(0) }}</strong> — included in exports</dd>
         <dt>Logged in</dt><dd>{{ counts.logged_in|default(0) }}</dd>
         <dt>Login required</dt><dd>{{ counts.login_required|default(0) }}</dd>
         <dt>Disabled</dt><dd>{{ counts.disabled|default(0) }}</dd>
         <dt>Groups</dt><dd>{{ groups|length }}</dd>
       </dl>
-      <p class="small muted mt-3">Exports contain no passwords and no credential references, even for the {{ counts.with_credentials|default(0) }} account{{ '' if counts.with_credentials|default(0) == 1 else 's' }} that have a stored credential.</p>
+      <p class="small muted mt-3">Accounts without a stored password are exported with an empty password field.</p>
     </section>
 
     <section class="card" aria-labelledby="export-safety-title">
       <div class="card-head"><h2 id="export-safety-title">{{ icon('shield', 17) }} Handling exports safely</h2></div>
       <ul class="steps">
-        <li>Exports are plain text. Anyone who can open the file can read your descriptions and notes.</li>
-        <li>Store exports somewhere private and delete copies you no longer need.</li>
+        <li>Exports with passwords are plain text. Anyone who can open the file can sign in to those accounts.</li>
+        <li>Store exports somewhere private, never commit or share them, and delete copies you no longer need.</li>
         <li>Exports can be re-imported on the <a href="/import">Import</a> page; existing emails are skipped.</li>
-        <li>For a full, encrypted copy including credentials, create a backup in <a href="/settings#backups">Settings</a>.</li>
+        <li>For an encrypted copy (including credentials), create a backup in <a href="/settings#backups">Settings</a>.</li>
       </ul>
     </section>
   </div>

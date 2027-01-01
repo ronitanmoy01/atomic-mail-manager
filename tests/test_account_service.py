@@ -150,9 +150,11 @@ class TestProfileSequence:
         assert [a.profile_id, b.profile_id, c.profile_id] == ["account_001", "account_002", "account_003"]
         assert [a.profile_seq, b.profile_seq, c.profile_seq] == [1, 2, 3]
 
-        # Directory for c exists on disk before deletion.
-        (state.paths.profiles / c.profile_id).mkdir(parents=True, exist_ok=True)
-        account_service.delete_account(db, c, state.credentials, state.paths.profiles)
+        # Encrypted state file for c exists on disk before deletion.
+        state_file = state.paths.states / f"{c.profile_id}.state"
+        state_file.write_bytes(b"x")
+        account_service.delete_account(db, c, state.credentials, state.paths.states)
+        assert not state_file.exists()
         d = account_service.create_account(db, account_form("d@atomicmail.io"))
         db.commit()
         assert d.profile_seq == 4
@@ -162,7 +164,7 @@ class TestProfileSequence:
     def test_deleting_everything_then_creating_does_not_restart_at_001(self, db, state):
         first = account_service.create_account(db, account_form("a@atomicmail.io"))
         db.commit()
-        account_service.delete_account(db, first, state.credentials, state.paths.profiles)
+        account_service.delete_account(db, first, state.credentials, state.paths.states)
         db.commit()
         nxt = account_service.create_account(db, account_form("b@atomicmail.io"))
         assert nxt.profile_seq == 2
@@ -271,33 +273,32 @@ class TestUpdateAccount:
 
 
 class TestDeleteAccount:
-    def test_delete_removes_row_credential_and_profile_dir(self, db, state):
+    def test_delete_removes_row_credential_and_state_file(self, db, state):
         acc = account_service.create_account(db, account_form("alice@atomicmail.io"))
         db.commit()
         account_service.save_credential(db, acc, TEST_PASSWORD, state.credentials)
         db.commit()
         ref = acc.credential_ref
         assert ref and state.credentials.get_password(ref) == TEST_PASSWORD
-        profile = state.paths.profiles / acc.profile_id
-        profile.mkdir(parents=True, exist_ok=True)
-        (profile / "Cookies").write_text("x", encoding="utf-8")
+        state_file = state.paths.states / f"{acc.profile_id}.state"
+        state_file.write_bytes(b"x")
 
         account_id = acc.id
-        account_service.delete_account(db, acc, state.credentials, state.paths.profiles)
+        account_service.delete_account(db, acc, state.credentials, state.paths.states)
         db.commit()
 
         assert fetch(db, account_id) is None
         assert state.credentials.get_password(ref) is None
-        assert not profile.exists()
+        assert not state_file.exists()
         events = events_for(db, account_id)
         assert "account_deleted" in events
         assert "credential_deleted" in events
 
-    def test_delete_without_credential_or_profile_still_works(self, db, state):
+    def test_delete_without_credential_or_state_still_works(self, db, state):
         acc = account_service.create_account(db, account_form("alice@atomicmail.io"))
         db.commit()
         account_id = acc.id
-        account_service.delete_account(db, acc, state.credentials, state.paths.profiles)
+        account_service.delete_account(db, acc, state.credentials, state.paths.states)
         db.commit()
         assert fetch(db, account_id) is None
         events = events_for(db, account_id)
@@ -307,7 +308,7 @@ class TestDeleteAccount:
         a = account_service.create_account(db, account_form("a@atomicmail.io"))
         b = account_service.create_account(db, account_form("b@atomicmail.io"))
         db.commit()
-        account_service.delete_account(db, a, state.credentials, state.paths.profiles)
+        account_service.delete_account(db, a, state.credentials, state.paths.states)
         db.commit()
         assert fetch(db, b.id) is not None
         assert [x.email for x in db.scalars(select(Account)).all()] == ["b@atomicmail.io"]
@@ -421,20 +422,20 @@ class TestBulkOperations:
         db.commit()
         assert all(fetch(db, a.id).group_id is None for a in accounts)
 
-    def test_bulk_delete_credential_and_profile_per_account(self, db, state):
+    def test_bulk_delete_credential_and_state_per_account(self, db, state):
         accounts = self._three(db)
         account_service.save_credential(db, accounts[0], TEST_PASSWORD, state.credentials)
         db.commit()
         ref = accounts[0].credential_ref
         for a in accounts:
-            (state.paths.profiles / a.profile_id).mkdir(parents=True, exist_ok=True)
+            (state.paths.states / f"{a.profile_id}.state").write_bytes(b"x")
         for a in accounts:
-            account_service.delete_account(db, a, state.credentials, state.paths.profiles)
+            account_service.delete_account(db, a, state.credentials, state.paths.states)
         db.commit()
         assert db.scalars(select(Account)).all() == []
         assert state.credentials.get_password(ref) is None
         for a in accounts:
-            assert not (state.paths.profiles / a.profile_id).exists()
+            assert not (state.paths.states / f"{a.profile_id}.state").exists()
 
 
 # --------------------------------------------------------------------------- groups

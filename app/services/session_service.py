@@ -1,8 +1,9 @@
-"""Guided login workflow: open accounts in their isolated profile, fill forms, track session status."""
+"""Sign-in workflow: open accounts in their isolated profile, sign in automatically, track session status."""
 
 from __future__ import annotations
 
 import asyncio
+import time
 from typing import Any
 
 from sqlalchemy.orm import Session, sessionmaker
@@ -10,9 +11,19 @@ from sqlalchemy.orm import Session, sessionmaker
 from ..models import Account, AccountStatus, utcnow
 from . import activity_service
 from .account_service import set_status
-from .browser_service import BrowserService, _first_line
+from .browser_service import BrowserService, _first_line, target_closed
 from .credential_service import CredentialService
 from .errors import BrowserError, ValidationError
+
+BULK_SLOT_WAIT_S = 30.0  # how long a second bulk run waits for the first one to release the browser slots
+
+
+def _is_blank(ctx) -> bool:
+    try:
+        url = ctx.page.url or ""
+    except Exception:
+        return False
+    return not url or url == "about:blank"
 
 
 def _apply_page_state(db: Session, account: Account, page_state: str) -> str:
@@ -47,10 +58,21 @@ def _apply_page_state(db: Session, account: Account, page_state: str) -> str:
         AccountStatus.AUTH_REQUIRED.value,
         AccountStatus.ERROR.value,
     ):
-        set_status(account, AccountStatus.AUTH_REQUIRED, "Sign in manually in the browser window")
+        set_status(account, AccountStatus.AUTH_REQUIRED, "Press Open to sign in automatically")
     else:
-        set_status(account, AccountStatus.NOT_LOGGED_IN, "Sign in manually in the browser window")
+        set_status(account, AccountStatus.NOT_LOGGED_IN, "Press Open to sign in automatically")
     return event
+
+
+async def _save_browser_state(db: Session, account: Account, browser: BrowserService) -> None:
+    """Save the account's encrypted session state; a failure is logged (no secrets) and raised to the user."""
+    db.commit()  # release SQLite's single writer before awaiting the browser (parallel sign-ins share the DB)
+    try:
+        await browser.save_state(account.id)
+    except BrowserError as exc:
+        activity_service.log(db, "browser_state_failed", str(exc), account=account, level="error")
+        db.commit()
+        raise
 
 
 async def open_account(
@@ -63,26 +85,43 @@ async def open_account(
         db.commit()  # keep the attempt in the activity log even though the call fails
         raise BrowserError("This account is disabled. Enable it before opening a mailbox session.")
     try:
-        ctx = await browser.open(account.id, account.profile_id, busy=busy)
-        activity_service.log(
-            db, "browser_opened", f"Browser profile {account.profile_id} active", account=account
-        )
-        db.commit()  # release SQLite's single writer before awaiting the browser
-        if not ctx.navigate_attempted:
-            ctx.navigate_attempted = True
-            await browser.goto_login(ctx)
-        else:
+        for attempt in range(2):
+            ctx = await browser.open(account.id, account.profile_id, busy=busy)
+            activity_service.log(
+                db, "browser_opened", f"Browser context {account.profile_id} active", account=account
+            )
+            db.commit()  # release SQLite's single writer before awaiting the browser
             try:
-                await ctx.page.bring_to_front()
-            except Exception:
-                pass
+                if not ctx.navigate_attempted or _is_blank(ctx):
+                    # A context left on about:blank by a failed navigation is loaded again instead of just focused.
+                    ctx.navigate_attempted = True
+                    await browser.goto_login(ctx)
+                else:
+                    try:
+                        await ctx.page.bring_to_front()
+                    except Exception as exc:
+                        if target_closed(exc):
+                            raise BrowserError(f"Could not open {browser.entry_url()}: {_first_line(exc)}") from exc
+            except BrowserError as exc:
+                if attempt == 0 and target_closed(exc):
+                    ctx = await browser.reopen(account.id, account.profile_id, busy=busy)
+                    continue
+                raise
+            if browser.is_alive(account.id):
+                break
+            if attempt == 1:
+                raise BrowserError(
+                    "The browser window was closed before the page opened. Click Open again for a fresh window."
+                )
         state = await browser.classify(ctx)
     except BrowserError as exc:
         set_status(account, AccountStatus.ERROR, str(exc))
         activity_service.log(db, "login_failed", str(exc), account=account, level="error")
         db.commit()  # the ERROR status and failure event must survive the raised error
         raise
-    _apply_page_state(db, account, state)
+    event = _apply_page_state(db, account, state)
+    if state == "logged_in" and event == "login_completed":
+        await _save_browser_state(db, account, browser)  # persist the new session while the mailbox is confirmed
     browser.touch(account.id)
     return {
         "state": state,
@@ -90,26 +129,6 @@ async def open_account(
         "has_credentials": credentials.has_password(account.credential_ref or ""),
         "used_stored_credentials": False,
     }
-
-
-async def fill_login_form(db: Session, account: Account, browser: BrowserService, credentials: CredentialService) -> dict[str, bool]:
-    """Fill the visible login form from the stored credential. Never submits; CAPTCHA/MFA stay manual."""
-    ctx = browser.get(account.id)
-    if ctx is None:
-        raise BrowserError("Open the account first so its browser profile is running.")
-    if not account.credential_ref:
-        raise ValidationError("No stored credential for this account. Save a password on the account page first.")
-    password = credentials.get_password(account.credential_ref)
-    if password is None:
-        raise ValidationError("The stored credential could not be read from the credential store. Save it again.")
-    filled = await browser.fill_credentials(ctx, account.email, password)
-    browser.touch(account.id)
-    account.last_activity_at = utcnow()
-    if not filled["password"]:
-        raise BrowserError("No login password field is visible yet. Open the login page, then try again.")
-    if account.status != AccountStatus.LOGGED_IN.value:
-        set_status(account, AccountStatus.AUTH_REQUIRED, "Form filled — review and submit it in the browser window")
-    return filled
 
 
 async def auto_login(db: Session, account: Account, browser: BrowserService, credentials: CredentialService) -> dict[str, Any]:
@@ -142,6 +161,7 @@ async def auto_login(db: Session, account: Account, browser: BrowserService, cre
     outcome = result["outcome"]
     if outcome == "logged_in":
         _apply_page_state(db, account, "logged_in")
+        await _save_browser_state(db, account, browser)  # restore after restart needs the fresh session state
     elif outcome == "rejected":
         if account.status != AccountStatus.LOGGED_IN.value:
             set_status(account, AccountStatus.AUTH_REQUIRED, result["message"])
@@ -152,7 +172,9 @@ async def auto_login(db: Session, account: Account, browser: BrowserService, cre
         activity_service.log(db, "login_auto_unconfirmed", result["message"], account=account, level="warning")
     else:
         if account.status != AccountStatus.LOGGED_IN.value:
-            set_status(account, AccountStatus.AUTH_REQUIRED, "Sign in manually in the browser window")
+            set_status(
+                account, AccountStatus.AUTH_REQUIRED, "Automatic sign-in paused — complete any CAPTCHA / MFA step"
+            )
         activity_service.log(db, "login_auto_paused", result["message"], account=account, level="warning")
     return result
 
@@ -179,66 +201,94 @@ async def open_and_login(
     return await auto_login(db, account, browser, credentials)
 
 
+async def _drop_bulk_context(browser: BrowserService, account_id: int) -> None:
+    """Close a context the bulk run opened; if its state cannot be saved, drop it anyway so no slot stays stuck."""
+    try:
+        await browser.close(account_id)
+    except Exception:
+        try:
+            await browser.release(account_id)
+        except Exception:
+            browser.set_busy(account_id, False)  # last resort: let the idle sweep / LRU eviction take it
+
+
 async def auto_login_imported(
     db: Session, browser: BrowserService, credentials: CredentialService, accounts: list[Account]
-) -> dict[str, int]:
-    """Sign in imported accounts in parallel, up to max_active_contexts at once. One failure never stops the rest.
+) -> dict[str, Any]:
+    """Sign in accounts in parallel using at most max_active_contexts contexts in total.
 
-    Each worker gets its own Session (SQLAlchemy sessions are not safe to share across coroutines) and its
-    own browser context; the context is closed as soon as that account finishes so the next account starts
-    at once instead of waiting on (or evicting) a finished profile.
+    Contexts already open before the run (e.g. logged-in sessions the user keeps) are left open, are never
+    evicted for a worker, and count toward max_active_contexts. Each worker closes only the context it opened,
+    as soon as that account finishes. When open contexts already fill the limit nothing is started and every
+    account is reported as needing attention with "blocked": True. One failure never stops the rest.
     """
     targets = [(a.id, a.profile_id) for a in accounts]
     if not targets:
         return {"signed_in": 0, "attention": 0}
-    sessions = sessionmaker(bind=db.get_bind(), autoflush=False, expire_on_commit=False)
-    signed_in = 0
-    attention = 0
-    queue: asyncio.Queue[tuple[int, str]] = asyncio.Queue()
-    for item in targets:
-        queue.put_nowait(item)
+    # Another bulk run using the free slots: wait a bounded time so the two runs together never exceed the limit.
+    deadline = time.monotonic() + BULK_SLOT_WAIT_S
+    while browser.bulk_active:
+        if time.monotonic() >= deadline:
+            return {"signed_in": 0, "attention": len(targets), "blocked": True}
+        await asyncio.sleep(0.25)
+    browser.bulk_active = True  # no await between the check above and this line: atomic per event loop
+    try:
+        open_before = {c.account_id for c in browser.active() if browser.is_alive(c.account_id)}
+        limit = max(1, browser.settings.max_active_contexts)
+        free = limit - len(open_before)
+        if free <= 0:
+            return {"signed_in": 0, "attention": len(targets), "blocked": True}
+        sessions = sessionmaker(bind=db.get_bind(), autoflush=False, expire_on_commit=False)
+        signed_in = 0
+        attention = 0
+        queue: asyncio.Queue[tuple[int, str]] = asyncio.Queue()
+        for item in targets:
+            queue.put_nowait(item)
 
-    async def worker() -> None:
-        nonlocal signed_in, attention
-        while True:
-            try:
-                account_id, _profile_id = queue.get_nowait()
-            except asyncio.QueueEmpty:
-                return
-            try:
-                with sessions() as task_db:
-                    account = task_db.get(Account, account_id)
-                    if account is None:
-                        continue
-                    try:
-                        result = await open_and_login(task_db, account, browser, credentials, busy=True)
-                        task_db.commit()
-                    except Exception as exc:  # browser launch failure, unreadable credential…: count it, keep going
-                        task_db.rollback()
-                        activity_service.log(
-                            task_db,
-                            "login_failed",
-                            f"Auto sign in after import failed: {_first_line(exc)}",
-                            account=account,
-                            level="warning",
-                        )
-                        task_db.commit()
-                        attention += 1
-                        continue
-                    if result["outcome"] == "logged_in":
-                        signed_in += 1
-                    else:
-                        attention += 1
-            finally:
-                # Free the slot for the next account; the profile (and its saved session) stays on disk.
+        async def worker() -> None:
+            nonlocal signed_in, attention
+            while True:
                 try:
-                    await browser.close(account_id)
-                except Exception:
-                    pass
+                    account_id, _profile_id = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    return
+                was_open = browser.is_alive(account_id)  # the user's live context: leave it as it was
+                try:
+                    with sessions() as task_db:
+                        account = task_db.get(Account, account_id)
+                        if account is None:
+                            continue
+                        try:
+                            result = await open_and_login(task_db, account, browser, credentials, busy=True)
+                            task_db.commit()
+                        except Exception as exc:  # browser launch failure, unreadable credential…: count it, keep going
+                            task_db.rollback()
+                            activity_service.log(
+                                task_db,
+                                "login_failed",
+                                f"Auto sign in after import failed: {_first_line(exc)}",
+                                account=account,
+                                level="warning",
+                            )
+                            task_db.commit()
+                            attention += 1
+                            continue
+                        if result["outcome"] == "logged_in":
+                            signed_in += 1
+                        else:
+                            attention += 1
+                finally:
+                    if was_open:
+                        browser.set_busy(account_id, False)  # never close a context that was already open
+                    else:
+                        # Free the slot for the next account; the profile (and its saved session) stays on disk.
+                        await _drop_bulk_context(browser, account_id)
 
-    workers = min(max(1, browser.settings.max_active_contexts), len(targets))
-    await asyncio.gather(*(worker() for _ in range(workers)))
-    return {"signed_in": signed_in, "attention": attention}
+        workers = min(len(targets), free)
+        await asyncio.gather(*(worker() for _ in range(workers)))
+        return {"signed_in": signed_in, "attention": attention}
+    finally:
+        browser.bulk_active = False
 
 
 async def check_status(db: Session, account: Account, browser: BrowserService) -> str:
@@ -246,14 +296,18 @@ async def check_status(db: Session, account: Account, browser: BrowserService) -
     ctx = browser.get(account.id)
     if ctx is None:
         raise BrowserError("No active browser context for this account.")
+    if not browser.is_alive(account.id):
+        raise BrowserError("The browser window for this account was closed. Click Open to get a fresh one.")
     state = await browser.classify(ctx)
     browser.touch(account.id)
-    _apply_page_state(db, account, state)
+    event = _apply_page_state(db, account, state)
+    if state == "logged_in" and event == "login_completed":
+        await _save_browser_state(db, account, browser)  # sign-in confirmed on the page: persist the session
     return state
 
 
-async def close_account(account: Account, browser: BrowserService) -> bool:
-    return await browser.close(account.id)
+async def close_account(account: Account, browser: BrowserService, *, save: bool = True) -> bool:
+    return await browser.close(account.id, save=save)
 
 
 def _page_url(ctx) -> str:

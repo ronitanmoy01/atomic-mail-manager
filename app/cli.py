@@ -31,7 +31,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="am",
         description=(
             "Atomic Mail Manager - local dashboard for managing multiple @atomicmail.io accounts "
-            "with isolated persistent browser profiles. Default address: http://127.0.0.1:8000"
+            "with an isolated, encrypted browser session per account. Default address: http://127.0.0.1:8000"
         ),
     )
     parser.add_argument("--version", action="version", version=f"Atomic Mail Manager {__version__}")

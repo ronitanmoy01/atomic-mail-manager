@@ -14,11 +14,12 @@
 {% set v_group = (form.get('group_id', '')|string) if use_form else ((account.group_id|string) if account and account.group_id else '') %}
 {% set v_fav = form.get('favorite', False) if use_form else (account.favorite if account else False) %}
 {% set v_enabled = form.get('enabled', True) if use_form else (account.enabled if account else True) %}
+{% set has_stored_pw = is_edit and account and account.credential_ref %}
 
 <div class="page-head">
   <div>
     <h1>{{ icon('pencil' if is_edit else 'user-plus', 22) }} {{ 'Edit account' if is_edit else 'Add account' }}</h1>
-    <p class="sub">{% if is_edit %}Update the saved details for this mailbox. Its browser profile and stored credential are kept.{% else %}Save a new @atomicmail.io mailbox so AMM can open it in its own isolated browser profile.{% endif %}</p>
+    <p class="sub">{% if is_edit %}Update the saved details for this mailbox. Its saved browser state and stored credential are kept.{% else %}Save a new @atomicmail.io mailbox so AMM can open it in its own isolated browser context.{% endif %}</p>
   </div>
   <div class="page-actions">
     <a class="btn btn-ghost" href="{{ '/accounts/' ~ account.id if is_edit and account else '/accounts' }}">{{ icon('arrow-left', 16) }} Back</a>
@@ -80,12 +81,12 @@
         </div>
 
         <div class="field span-2">
-          <label class="field-label" for="password">Password <span class="muted">(optional — needed for Auto sign in)</span></label>
+          <label class="field-label" for="password">Password {% if has_stored_pw %}<span class="muted">(optional — leave blank to keep the stored password)</span>{% else %}<span class="muted">(required)</span>{% endif %}</label>
           <div class="password-field">
-            <input class="input" type="password" id="password" name="password" autocomplete="new-password" maxlength="1024" placeholder="{{ 'Leave blank to keep the stored password' if is_edit and account and account.credential_ref else 'Enter password' }}" aria-describedby="password-hint">
+            <input class="input" type="password" id="password" name="password" autocomplete="new-password" maxlength="1024" placeholder="{{ 'Leave blank to keep the stored password' if has_stored_pw else 'Enter password' }}" aria-describedby="password-hint"{% if not has_stored_pw %} required{% endif %}>
             <button type="button" class="btn btn-icon" data-toggle-password="password" aria-label="Show password" aria-pressed="false" title="Show or hide the password">{{ icon('eye', 17) }}</button>
           </div>
-          <span class="field-hint" id="password-hint">Saved in the encrypted credential vault (never in the database, logs, exports or page source). It is never shown again after saving.{% if is_edit and account and account.credential_ref %} A password is already stored — leave blank to keep it.{% endif %}</span>
+          <span class="field-hint" id="password-hint">Saved in the encrypted credential vault (never in the database, logs or page source; written to a confirmed export only). It is never shown again after saving.{% if has_stored_pw %} A password is already stored — leave blank to keep it.{% else %} Required — AMM signs in with it automatically.{% endif %}</span>
         </div>
 
         <div class="field span-2">
@@ -131,9 +132,9 @@
     <section class="card" aria-labelledby="account-help-title">
       <div class="card-head"><h2 id="account-help-title">{{ icon('info', 17) }} How it works</h2></div>
       <ul class="steps">
-        <li>Enter the mailbox email, any other details you want, and (optionally) its password — all on this one form. The password is kept in the encrypted credential vault, never in the database. Saving the account with a password starts Auto sign in straight away.</li>
-        <li>Each account gets its own persistent browser profile under the AMM data folder.</li>
-        <li>Open the mailbox from the account page, then press <strong>Auto sign in</strong>: AMM types the stored email and password into the official sign-in page. CAPTCHA and MFA are never bypassed — AMM stops and leaves the window to you.</li>
+        <li>Enter the mailbox email, its password and any other details you want — all on this one form. The password is kept in the encrypted credential vault, never in the database. Saving the account signs in straight away.</li>
+        <li>Each account gets its own isolated browser context backed by a small encrypted session-state file under the AMM data folder (cookies, localStorage and IndexedDB; sessionStorage is not kept).</li>
+        <li>Press <strong>Open</strong> from the account page: AMM opens the mailbox and signs in automatically with the stored email and password through the official sign-in form. CAPTCHA and MFA are never bypassed — AMM stops and leaves the window to you.</li>
         {% if not is_edit %}
         <li>Adding several accounts at once? Use <a href="/import">Import accounts</a> with a CSV, TXT or JSON file.</li>
         {% endif %}

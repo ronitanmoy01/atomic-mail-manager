@@ -153,7 +153,7 @@ class TestNoSecretsInActivity:
         db.commit()
         account_service.save_credential(db, acc, "another-Secret-999", state.credentials)
         db.commit()
-        account_service.delete_account(db, acc, state.credentials, state.paths.profiles)
+        account_service.delete_account(db, acc, state.credentials, state.paths.states)
         db.commit()
 
         rows = db.scalars(select(ActivityLog)).all()
@@ -172,7 +172,7 @@ class TestNoSecretsInActivity:
         db.commit()
         account_service.delete_credential(db, acc, state.credentials)
         db.commit()
-        account_service.delete_account(db, acc, state.credentials, state.paths.profiles)
+        account_service.delete_account(db, acc, state.credentials, state.paths.states)
         db.commit()
         events = [r.event for r in db.scalars(select(ActivityLog).order_by(ActivityLog.id)).all()]
         assert events == [

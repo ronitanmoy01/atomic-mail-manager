@@ -15,6 +15,7 @@ from .services.account_service import ensure_default_groups
 from .services.activity_service import EVENTS
 from .services.backup_service import list_backups
 from .services.browser_service import BrowserService
+from .services.browser_state import BrowserStateStore
 from .services.credential_service import CredentialService, LocalVault
 from .services.import_service import PendingImports
 
@@ -68,7 +69,8 @@ def build_state(
     master_key = MasterKey(paths.data_dir / "master.key")
     vault = LocalVault(paths.data_dir / "credentials.vault", master_key)
     credentials = CredentialService(CREDENTIAL_SERVICE, vault=vault, backend=credential_backend)
-    browser = BrowserService(paths.profiles, settings, playwright_factory=browser_factory)
+    states = BrowserStateStore(paths.states, master_key)
+    browser = BrowserService(states, settings, playwright_factory=browser_factory)
     security = SecurityConfig.load(paths.security)
     lock = LockManager(settings.lock_timeout_min)
     lock.locked = security.pin_hash is not None  # a configured PIN means the dashboard starts locked

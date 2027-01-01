@@ -80,7 +80,7 @@
               <label class="field-label" for="browser_executable">Browser executable <span class="muted">(optional)</span></label>
               <input class="input mono" type="text" id="browser_executable" name="browser_executable" value="{{ settings.browser_executable }}" placeholder="Leave empty to use Playwright's bundled Chromium" autocomplete="off" spellcheck="false" aria-describedby="browser_executable-hint">
               <span class="field-hint" id="browser_executable-hint">
-                Full path to a Chromium-based browser, for example <code>C:\Program Files\Google\Chrome\Application\chrome.exe</code> (Windows), <code>/usr/bin/google-chrome</code> (Linux) or <code>/Applications/Google Chrome.app/Contents/MacOS/Google Chrome</code> (macOS). Leave empty to use Playwright's bundled Chromium, or an installed Chrome/Edge/Brave/Chromium if the bundled one is not installed.
+                Full path to a Chromium-based browser, for example <code>C:\Program Files\Google\Chrome\Application\chrome.exe</code> (Windows), <code>/usr/bin/google-chrome</code> (Linux) or <code>/Applications/Google Chrome.app/Contents/MacOS/Google Chrome</code> (macOS). Leave empty to try Playwright's bundled Chromium first, then any installed Chrome/Edge/Brave/Chromium if the bundled one fails to start.
               </span>
             </div>
             <div class="field span-2">
@@ -104,12 +104,12 @@
             <div class="field">
               <label class="field-label" for="max_active_contexts">Maximum active contexts</label>
               <input class="input" type="number" id="max_active_contexts" name="max_active_contexts" value="{{ settings.max_active_contexts }}" min="1" max="20" step="1" required inputmode="numeric">
-              <span class="field-hint">How many account browsers may run at once (1–20). When the limit is reached the least-recently-used context is closed first; its profile is kept.</span>
+              <span class="field-hint">How many account contexts may run at once (1–20) inside one shared browser process. When the limit is reached the least-recently-used context is closed first; its encrypted session state is saved.</span>
             </div>
             <div class="field">
               <label class="field-label" for="session_inactivity_timeout_min">Inactivity timeout (minutes)</label>
               <input class="input" type="number" id="session_inactivity_timeout_min" name="session_inactivity_timeout_min" value="{{ settings.session_inactivity_timeout_min }}" min="1" max="1440" step="1" required inputmode="numeric">
-              <span class="field-hint">Contexts idle longer than this may be closed automatically (1–1440). Profiles and sign-ins are kept.</span>
+              <span class="field-hint">Contexts idle longer than this may be closed automatically (1–1440). Their encrypted session state is saved.</span>
             </div>
             <div class="field">
               <label class="field-label" for="lock_timeout_min">Auto-lock dashboard after (minutes)</label>
@@ -275,11 +275,29 @@
       <ul class="info-list">
         <li><span class="info-label">Data directory</span><span class="info-value">{{ paths.data_dir }}</span></li>
         <li><span class="info-label">Database</span><span class="info-value">{{ paths.db }}</span></li>
-        <li><span class="info-label">Browser profiles</span><span class="info-value">{{ paths.profiles }}</span></li>
+        <li><span class="info-label">Saved browser states</span><span class="info-value">{{ paths.states }}</span></li>
         <li><span class="info-label">Backups</span><span class="info-value">{{ paths.backups }}</span></li>
         <li><span class="info-label">Credential vault</span><span class="info-value">{{ paths.vault }}</span></li>
       </ul>
       <p class="small muted mt-3">All paths are on this machine. The data directory defaults to <code>~/.config/atomic-mail-manager</code> on Windows, Linux and macOS; set <code>AMM_DATA_DIR</code> to move it.</p>
+    </section>
+
+    <section class="card" id="legacy-profiles" aria-labelledby="legacy-title">
+      <div class="card-head">
+        <h2 id="legacy-title">{{ icon('hard-drive', 17) }} Old browser profiles</h2>
+        {% if legacy_profiles.exists %}<span class="badge badge-not-logged-in">{{ (legacy_profiles.bytes / 1048576)|round(1) }} MB</span>{% else %}<span class="badge badge-logged-in">None found</span>{% endif %}
+      </div>
+      {% if legacy_profiles.exists %}
+      <p class="small muted">Older versions kept a full Chromium profile folder per account in <span class="mono">{{ paths.profiles }}</span>. AMM no longer uses that folder; each account now has one small encrypted state file in <span class="mono">{{ paths.states }}</span>.</p>
+      <p class="small muted mt-3">Deleting the old folder frees the disk space shown above. Accounts whose saved session only lived in the old folder will need you to sign in again (the new encrypted state starts empty). Nothing else is touched — not the credential vault, <code>master.key</code>, the database, settings, backups or saved browser states.</p>
+      <form method="post" action="/settings/cleanup-profiles" class="inline-form mt-3" data-confirm="Delete the old browser_profiles folder? Accounts that relied on it may need to sign in again.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="confirm" value="delete-legacy-browser-profiles">
+        <button type="submit" class="btn btn-danger-ghost">{{ icon('trash-2', 15) }} Delete old browser profiles</button>
+      </form>
+      {% else %}
+      <p class="small muted">There is no legacy <span class="mono">browser_profiles</span> folder in the data directory. Each account keeps one small encrypted session state file instead of a full Chromium profile.</p>
+      {% endif %}
     </section>
 
     <section class="card" aria-labelledby="pin-note-title">
@@ -296,7 +314,8 @@
     <section class="card" aria-labelledby="paths-help-title">
       <div class="card-head"><h2 id="paths-help-title">{{ icon('info', 17) }} Good to know</h2></div>
       <ul class="steps">
-        <li>Saving settings in the form on the left never touches your accounts, groups or browser profiles.</li>
+        <li>Saving settings in the form on the left never touches your accounts, groups or saved browser states.</li>
+        <li>Saved browser states hold cookies, localStorage and IndexedDB encrypted with <code>master.key</code>. They are separate from the credential vault and are saved when a context closes, is evicted or goes idle, and after sign-in.</li>
         <li>Lowering <strong>Maximum active contexts</strong> below the number currently running closes the least-recently-used browsers first.</li>
         <li>The login URL is only used as the entry point for non-atomicmail.io hosts. For atomicmail.io, Open always starts at <code>https://atomicmail.io/app/mailbox/</code> and lets the site route to the mailbox or to the sign-in page, so a valid session is never shown the sign-in page.</li>
         <li>Changing the theme here changes the default for new browsers; the topbar toggle overrides it for you right now.</li>

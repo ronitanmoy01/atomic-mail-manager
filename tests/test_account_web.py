@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from urllib.parse import parse_qs, unquote_plus, urlparse
 
 import pytest
@@ -27,6 +28,11 @@ MAILBOX_URL = "https://atomicmail.io/app/mailbox/6b2d70e5230843441fccfe13"
 @pytest.fixture
 def web(make_client, fake_pw, memory_keyring):
     with make_client(settings=make_settings(), browser_factory=fake_pw, keyring_backend=memory_keyring) as client:
+        browser = client.app.state.amm.browser
+        browser.step_timeout_ms = 60
+        browser.settle_timeout_s = 0.05
+        browser.inbox_timeout_s = 0.05
+        browser.submit_pause_ms = 1
         yield client
 
 
@@ -112,15 +118,58 @@ def test_create_with_password_signs_in_automatically(web, fake_pw):
 
 
 @pytest.mark.parametrize("extra", [{}, {"password": ""}])
-def test_create_without_password_saves_no_credential(web, extra):
+def test_create_without_password_is_rejected(web, fake_pw, extra):
     state = state_of(web)
     resp = csrf_post(web, "/accounts", data={"email": "nopass@atomicmail.io", "enabled": "on", **extra})
-    assert resp.status_code == 303
-    msg, _ = flash(resp)
-    assert "Password saved" not in msg
-    acct = account_by_email(state, "nopass@atomicmail.io")
-    assert not acct.credential_ref
-    assert state.credentials.get_password(acct.credential_ref or "") is None
+    assert resp.status_code == 400
+    assert 'action="/accounts"' in resp.text
+    assert "Password is required for a new account." in resp.text
+    assert "nopass@atomicmail.io" in resp.text  # the form keeps the email, never the password
+    assert TEST_PASSWORD not in resp.text
+    with state.sessions() as db:
+        assert db.scalars(select(Account)).all() == []
+    assert fake_pw.launched == []
+
+
+def test_edit_without_stored_credential_requires_a_password(web, fake_pw):
+    state = state_of(web)
+    acc = add_account(state, "editnocred@atomicmail.io")
+    resp = csrf_post(
+        web,
+        f"/accounts/{acc.id}",
+        data={"email": "editnocred@atomicmail.io", "password": "", **EDIT_FIELDS},
+    )
+    assert resp.status_code == 400
+    assert f'action="/accounts/{acc.id}"' in resp.text
+    assert "Password is required when no password is stored for this account." in resp.text
+    row = get_account_row(state, acc.id)
+    assert row.display_name != "Edited"
+    assert not row.credential_ref
+    assert fake_pw.launched == []
+
+
+def test_account_form_marks_password_required_only_without_a_stored_credential(web):
+    state = state_of(web)
+    no_cred = add_account(state, "formnocred@atomicmail.io")
+    with_cred = add_account(state, "formhascred@atomicmail.io")
+    save_password(state, with_cred, TEST_PASSWORD)
+
+    def password_input(page: str) -> str:
+        match = re.search(r'<input[^>]*id="password"[^>]*>', page)
+        assert match is not None
+        return match.group(0)
+
+    add = web.get("/accounts/new")
+    assert add.status_code == 200
+    assert "required" in password_input(add.text)
+    assert "(optional — needed for Auto sign in)" not in add.text
+
+    edit_no_cred = web.get(f"/accounts/{no_cred.id}/edit")
+    assert "required" in password_input(edit_no_cred.text)
+
+    edit_with_cred = web.get(f"/accounts/{with_cred.id}/edit")
+    assert "required" not in password_input(edit_with_cred.text)
+    assert "Leave blank to keep the stored password" in edit_with_cred.text
 
 
 EDIT_FIELDS = {
@@ -229,9 +278,7 @@ def test_bulk_route_is_not_shadowed_and_works(web):
 
 def test_open_and_login_without_stored_credential_flashes_error(web, fake_pw):
     state = state_of(web)
-    resp = csrf_post(web, "/accounts", data={"email": "webopen@atomicmail.io", "enabled": "on"})
-    assert resp.status_code == 303
-    acc = account_by_email(state, "webopen@atomicmail.io")
+    acc = add_account(state, "webopen@atomicmail.io")
 
     resp = csrf_post(web, f"/sessions/{acc.id}/open-and-login")
     assert resp.status_code == 303
@@ -269,7 +316,8 @@ def test_bulk_auto_login_signs_in_selected_accounts_that_have_passwords(web, fak
     assert get_account_row(state, with_pw.id).status == "logged_in"
     assert get_account_row(state, second.id).status == "logged_in"
     assert get_account_row(state, no_pw.id).status == "saved"
-    assert len(fake_pw.launched) == 2
+    assert len(fake_pw.launched) == 1  # one shared browser for both contexts
+    assert len(fake_pw.contexts) == 2
 
 
 def test_bulk_auto_login_without_any_stored_password_warns_and_starts_nothing(web, fake_pw):

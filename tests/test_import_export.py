@@ -250,8 +250,8 @@ class TestAccountPreviewAndApply:
         account_service.create_account(db, account_form("b@atomicmail.io", display_name="beta"))
         db.commit()
         exported = export_service.accounts_to_json(db.scalars(select(Account).order_by(Account.id)).all())
-        assert "password" not in exported.lower()
         assert a.credential_ref is None or a.credential_ref not in exported
+        assert all(row["password"] == "" for row in json.loads(exported))  # no stored password -> empty field
 
         result = apply_accounts_import(db, exported, "json")
         db.commit()
@@ -453,37 +453,54 @@ class TestPendingImports:
 
 
 class TestExportService:
-    def test_csv_header_and_never_contains_password_or_ref(self, state):
+    def test_csv_header_and_password_included_without_ref(self, state):
         acc = add_account(state, "a@atomicmail.io", display_name="Alice", description="desc", notes="notes", favorite=True)
         b = add_account(state, "b@atomicmail.io", new_group="Work")
         ref = save_password(state, acc, TEST_PASSWORD)
         with state.sessions() as db:
             accounts = db.scalars(select(Account).order_by(Account.id)).all()
-            text = export_service.accounts_to_csv(accounts)
+            passwords = {a.id: export_service.password_for(a, state.credentials) for a in accounts}
+            text = export_service.accounts_to_csv(accounts, passwords)
         first_line = text.splitlines()[0]
-        assert first_line == "email,display_name,group,description,notes,favorite"
-        assert list(EXPORT_FIELDS) == ["email", "display_name", "group", "description", "notes", "favorite"]
-        assert "password" not in text.lower()
+        assert first_line == "email,password,display_name,group,description,notes,favorite"
+        assert list(EXPORT_FIELDS) == ["email", "password", "display_name", "group", "description", "notes", "favorite"]
         assert ref not in text
-        assert TEST_PASSWORD not in text
         parsed = list(csv.DictReader(io.StringIO(text)))
         assert parsed[0] == {
-            "email": "a@atomicmail.io", "display_name": "Alice", "group": "", "description": "desc",
-            "notes": "notes", "favorite": "True",
+            "email": "a@atomicmail.io", "password": TEST_PASSWORD, "display_name": "Alice", "group": "",
+            "description": "desc", "notes": "notes", "favorite": "True",
         }
-        assert parsed[1]["email"] == "b@atomicmail.io" and parsed[1]["group"] == "Work" and parsed[1]["favorite"] == "False"
+        assert parsed[1]["email"] == "b@atomicmail.io" and parsed[1]["password"] == ""
+        assert parsed[1]["group"] == "Work" and parsed[1]["favorite"] == "False"
         _ = b
 
-    def test_json_export_fields_and_no_secret(self, state):
+    def test_json_export_fields_and_password(self, state):
         acc = add_account(state, "a@atomicmail.io", favorite=True)
         ref = save_password(state, acc)
         with state.sessions() as db:
-            text = export_service.accounts_to_json(db.scalars(select(Account)).all())
+            accounts = db.scalars(select(Account)).all()
+            text = export_service.accounts_to_json(
+                accounts, {a.id: export_service.password_for(a, state.credentials) for a in accounts}
+            )
         data = json.loads(text)
         assert data == [
-            {"email": "a@atomicmail.io", "display_name": "", "group": "", "description": "", "notes": "", "favorite": True}
+            {"email": "a@atomicmail.io", "password": TEST_PASSWORD, "display_name": "", "group": "",
+             "description": "", "notes": "", "favorite": True}
         ]
-        assert ref not in text and "password" not in text.lower() and TEST_PASSWORD not in text
+        assert ref not in text
+
+    def test_txt_export_one_email_password_line_per_account(self, state):
+        acc = add_account(state, "a@atomicmail.io")
+        add_account(state, "b@atomicmail.io")
+        save_password(state, acc, TEST_PASSWORD)
+        with state.sessions() as db:
+            accounts = db.scalars(select(Account).order_by(Account.id)).all()
+            passwords = {a.id: export_service.password_for(a, state.credentials) for a in accounts}
+            text = export_service.accounts_to_txt(accounts, passwords)
+        assert text == f"a@atomicmail.io {TEST_PASSWORD}\nb@atomicmail.io\n"
+        assert export_service.parse_format("TXT") == "txt"
+        assert export_service.parse_format("bogus") == "csv"
+        assert export_service.parse_format(None) == "csv"
 
     def test_export_filename_unique_shape(self):
         name = export_service.export_filename("csv")
@@ -885,39 +902,57 @@ def test_import_confirm_survives_auto_sign_in_failure(web, monkeypatch):
         assert state.credentials.get_password(row.credential_ref) == "Dummy-Pass-1"
 
 
-def test_get_accounts_export_csv_and_json(web):
+def test_export_preview_then_download_csv_json_txt_with_passwords(web):
     state = state_of(web)
     a = add_account(state, "exp@atomicmail.io", display_name="Exporter", favorite=True)
     b = add_account(state, "other@atomicmail.io")
     ref = save_password(state, a, TEST_PASSWORD)
 
-    csv_resp = csrf_get(web, "/accounts/export?fmt=csv")
+    # The legacy direct-download link only sends you to the preview page; nothing is written before confirming.
+    legacy = csrf_get(web, "/accounts/export?fmt=csv")
+    assert legacy.status_code == 303
+    assert legacy.headers["location"] == "/export?fmt=csv"
+    preview = csrf_get(web, legacy.headers["location"])
+    assert preview.status_code == 200
+    assert "Preview" in preview.text and "exp@atomicmail.io" in preview.text
+    assert TEST_PASSWORD not in preview.text  # preview never shows the password value
+    assert "Included" in preview.text and "None stored" in preview.text
+    assert 'action="/export/download"' in preview.text
+    assert "attachment" not in preview.headers.get("content-disposition", "")
+
+    csv_resp = csrf_post(web, "/export/download", data={"fmt": "csv"})
     assert csv_resp.status_code == 200
     assert csv_resp.headers["content-type"].startswith("text/csv")
     assert "attachment" in csv_resp.headers["content-disposition"]
     assert ".csv" in csv_resp.headers["content-disposition"]
-    assert csv_resp.text.splitlines()[0] == "email,display_name,group,description,notes,favorite"
-    assert "exp@atomicmail.io" in csv_resp.text and "other@atomicmail.io" in csv_resp.text
-    assert "password" not in csv_resp.text.lower()
-    assert TEST_PASSWORD not in csv_resp.text and ref not in csv_resp.text
+    assert csv_resp.headers.get("cache-control") == "no-store"
+    assert csv_resp.text.splitlines()[0] == "email,password,display_name,group,description,notes,favorite"
+    assert TEST_PASSWORD in csv_resp.text and ref not in csv_resp.text
+    rows = {r["email"]: r for r in csv.DictReader(io.StringIO(csv_resp.text))}
+    assert rows["exp@atomicmail.io"]["password"] == TEST_PASSWORD
+    assert rows["other@atomicmail.io"]["password"] == ""
 
-    json_resp = csrf_get(web, "/accounts/export?fmt=json")
+    json_resp = csrf_post(web, "/export/download", data={"fmt": "json"})
     assert json_resp.status_code == 200
     assert json_resp.headers["content-type"].startswith("application/json")
     assert "attachment" in json_resp.headers["content-disposition"]
-    data = json_resp.json()
-    assert {row["email"] for row in data} == {"exp@atomicmail.io", "other@atomicmail.io"}
-    assert "password" not in json_resp.text.lower() and ref not in json_resp.text
+    data = {row["email"]: row for row in json_resp.json()}
+    assert data["exp@atomicmail.io"]["password"] == TEST_PASSWORD and data["other@atomicmail.io"]["password"] == ""
+    assert ref not in json_resp.text
 
-    only_a = csrf_get(web, f"/accounts/export?fmt=csv&ids={a.id}")
-    assert only_a.status_code == 200
-    assert "exp@atomicmail.io" in only_a.text and "other@atomicmail.io" not in only_a.text
+    txt_resp = csrf_post(web, "/export/download", data={"fmt": "txt"})
+    assert txt_resp.status_code == 200
+    assert txt_resp.headers["content-type"].startswith("text/plain")
+    assert ".txt" in txt_resp.headers["content-disposition"]
+    assert txt_resp.text == f"exp@atomicmail.io {TEST_PASSWORD}\nother@atomicmail.io\n"
 
-    only_b_json = csrf_get(web, f"/accounts/export?fmt=json&ids={b.id},99999")
+    only_a = csrf_post(web, "/export/download", data={"fmt": "txt", "ids": str(a.id)})
+    assert only_a.text == f"exp@atomicmail.io {TEST_PASSWORD}\n"
+    only_b_json = csrf_post(web, "/export/download", data={"fmt": "json", "ids": f"{b.id},99999"})
     assert [row["email"] for row in only_b_json.json()] == ["other@atomicmail.io"]
 
 
-def test_post_export_form_fmt_group_filter(web):
+def test_post_export_form_shows_preview_then_downloads_group_filter(web):
     state = state_of(web)
     with state.sessions() as db:
         work = account_service.ensure_group(db, "Work")
@@ -927,18 +962,34 @@ def test_post_export_form_fmt_group_filter(web):
     add_account(state, "p1@atomicmail.io")
     save_password(state, w1, TEST_PASSWORD)
 
-    resp = csrf_post(web, "/export", data={"fmt": "csv", "group_id": str(work_id)})
-    assert resp.status_code == 200
-    assert resp.headers["content-type"].startswith("text/csv")
-    assert "attachment" in resp.headers["content-disposition"]
-    assert "w1@atomicmail.io" in resp.text and "p1@atomicmail.io" not in resp.text
-    assert TEST_PASSWORD not in resp.text
+    submitted = csrf_post(web, "/export", data={"fmt": "txt", "group_id": str(work_id)})
+    assert submitted.status_code == 303
+    assert submitted.headers["location"] == f"/export?fmt=txt&group_id={work_id}"
+    preview = csrf_get(web, submitted.headers["location"])
+    assert preview.status_code == 200
+    assert "w1@atomicmail.io" in preview.text and "p1@atomicmail.io" not in preview.text
+    assert TEST_PASSWORD not in preview.text
+    assert '<option value="txt" selected>' in preview.text
 
-    json_resp = csrf_post(web, "/export", data={"fmt": "json", "group_id": str(work_id)})
-    assert json_resp.status_code == 200
-    assert json_resp.headers["content-type"].startswith("application/json")
+    txt_resp = csrf_post(web, "/export/download", data={"fmt": "txt", "group_id": str(work_id)})
+    assert txt_resp.status_code == 200
+    assert txt_resp.text == f"w1@atomicmail.io {TEST_PASSWORD}\n"
+    json_resp = csrf_post(web, "/export/download", data={"fmt": "json", "group_id": str(work_id)})
     assert [r["email"] for r in json_resp.json()] == ["w1@atomicmail.io"]
-    assert TEST_PASSWORD not in json_resp.text
+    assert json_resp.json()[0]["password"] == TEST_PASSWORD
+
+
+def test_bulk_export_action_redirects_to_preview(web):
+    state = state_of(web)
+    a = add_account(state, "bulkexp1@atomicmail.io")
+    add_account(state, "bulkexp2@atomicmail.io")
+    for action, fmt in (("export_csv", "csv"), ("export_json", "json"), ("export_txt", "txt")):
+        resp = csrf_post(web, "/accounts/bulk", data={"ids": str(a.id), "action": action})
+        assert resp.status_code == 303
+        assert resp.headers["location"] == f"/export?fmt={fmt}&ids={a.id}"
+    preview = csrf_get(web, "/export?fmt=txt&ids=" + str(a.id))
+    assert preview.status_code == 200 and "bulkexp1@atomicmail.io" in preview.text
+    assert "bulkexp2@atomicmail.io" not in preview.text
 
 
 def test_import_export_pages_require_csrf_for_posts(web):
@@ -946,5 +997,6 @@ def test_import_export_pages_require_csrf_for_posts(web):
     assert web.post("/import/accounts", data={"content": "email\na@atomicmail.io\n"}, follow_redirects=False).status_code == 403
     assert web.post("/import/accounts/confirm", data={"token": "x"}, follow_redirects=False).status_code == 403
     assert web.post("/export", data={"fmt": "csv"}, follow_redirects=False).status_code == 403
+    assert web.post("/export/download", data={"fmt": "csv"}, follow_redirects=False).status_code == 403
     with state.sessions() as db:
         assert account_count(db) == 0

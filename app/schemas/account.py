@@ -26,6 +26,7 @@ class CredentialForm(BaseModel):
 class BulkForm(BaseModel):
     ids: list[int] = Field(default_factory=list)
     action: Literal[
-        "enable", "disable", "favorite", "unfavorite", "delete", "group", "ungroup", "export_csv", "export_json", "auto_login"
+        "enable", "disable", "favorite", "unfavorite", "delete", "group", "ungroup",
+        "export_csv", "export_json", "export_txt", "auto_login",
     ] = "enable"
     group_id: str = ""

@@ -105,6 +105,11 @@ async def import_accounts_confirm(request: Request, db: Session = Depends(get_db
                 parts.append(
                     f"Auto sign in: {outcome['signed_in']} signed in, {outcome['attention']} need attention — open Sessions to review."
                 )
+                if outcome.get("blocked"):
+                    parts.append(
+                        "All browser session slots are in use by other open contexts — close some on Sessions or "
+                        "raise Maximum active contexts in Settings."
+                    )
                 if outcome["attention"]:
                     level = "warning"
         except Exception:  # passwords are already stored; never fail the import because sign-in could not start

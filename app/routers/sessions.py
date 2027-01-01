@@ -1,8 +1,6 @@
-"""Browser session routes: open, fill, auto sign-in, check, close, reset, status JSON."""
+"""Browser session routes: open (with automatic sign-in), auto sign-in, check, close, reset, status JSON."""
 
 from __future__ import annotations
-
-import shutil
 
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import HTMLResponse, JSONResponse, Response
@@ -11,7 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Account, AccountStatus
 from ..services import account_service, activity_service, session_service
-from ..services.errors import AmmError, NotFoundError
+from ..services.errors import AmmError, BrowserError, NotFoundError
 from ..web import UNLOCKED, UNLOCKED_CSRF, flash_redirect, get_db, get_state, render, safe_next, utcfrom
 
 router = APIRouter(prefix="/sessions")
@@ -79,66 +77,61 @@ async def close_all(request: Request, db: Session = Depends(get_db)) -> Response
     state = get_state(request)
     raw = await request.form()
     count = len(state.browser.active())
-    await state.browser.close_all()
+    failure = ""
+    try:
+        await state.browser.close_all()
+    except BrowserError as exc:
+        failure = str(exc)
     if count:
         activity_service.log(db, "browser_closed", f"Closed {count} browser context(s)")
+        if failure:
+            activity_service.log(db, "browser_state_failed", failure, level="error")
         db.commit()
-    return flash_redirect(_back(raw, "/sessions"), f"Closed {count} browser context(s). Profiles were kept.")
+    if failure:
+        return flash_redirect(_back(raw, "/sessions"), failure, "error")
+    return flash_redirect(
+        _back(raw, "/sessions"), f"Closed {count} browser context(s). Session state was saved (encrypted)."
+    )
 
 
 @router.post("/sweep", dependencies=UNLOCKED_CSRF)
 async def sweep(request: Request, db: Session = Depends(get_db)) -> Response:
     state = get_state(request)
     raw = await request.form()
-    closed = await state.browser.sweep_inactive()
+    failure = ""
+    closed: list[int] = []
+    try:
+        closed = await state.browser.sweep_inactive()
+    except BrowserError as exc:
+        failure = str(exc)
     if closed:
         activity_service.log(db, "browser_closed", f"Closed {len(closed)} inactive browser context(s)")
+    if failure:
+        activity_service.log(db, "browser_state_failed", failure, level="error")
+    if closed or failure:
         db.commit()
+    if failure:
+        return flash_redirect(_back(raw, "/sessions"), failure, "error")
     return flash_redirect(_back(raw, "/sessions"), f"Closed {len(closed)} inactive browser context(s).")
 
 
 @router.post("/{account_id}/open", dependencies=UNLOCKED_CSRF)
 async def session_open(request: Request, account_id: int, db: Session = Depends(get_db)) -> Response:
+    """Open the account's browser context and sign in automatically (an already-valid session stays as it is)."""
     state = get_state(request)
     raw = await request.form()
     back = _back(raw, f"/accounts/{account_id}")
     try:
         account = account_service.get_account(db, account_id)
-        result = await session_service.open_account(db, account, state.browser, state.credentials)
+        result = await session_service.open_and_login(db, account, state.browser, state.credentials)
         db.commit()
     except AmmError as exc:
-        db.rollback()
-        return flash_redirect(back, str(exc), "error")
-    if result["state"] == "logged_in":
-        return flash_redirect(back, "Mailbox session is active — the account is logged in.", "success")
-    return flash_redirect(
-        back,
-        "Browser opened on the Atomic Mail sign-in page. Sign in in the browser window "
-        "(complete CAPTCHA/MFA manually), then press Check status.",
-        "info",
-    )
-
-
-@router.post("/{account_id}/fill", dependencies=UNLOCKED_CSRF)
-async def session_fill(request: Request, account_id: int, db: Session = Depends(get_db)) -> Response:
-    state = get_state(request)
-    raw = await request.form()
-    back = _back(raw, f"/accounts/{account_id}")
-    try:
-        account = account_service.get_account(db, account_id)
-        filled = await session_service.fill_login_form(db, account, state.browser, state.credentials)
+        # Keep what the attempt already recorded (e.g. the browser opened on the sign-in page before auto
+        # sign-in found no stored password); the services commit their own ERROR states.
         db.commit()
-    except AmmError as exc:
-        db.rollback()
         return flash_redirect(back, str(exc), "error")
-    parts = [name for name in ("email", "password") if filled.get(name)]
-    msg = (
-        "Filled the login form from the stored credential — review it in the browser window and submit it yourself. "
-        "Complete CAPTCHA/MFA manually if asked."
-        if parts
-        else "Nothing was filled: no visible login form was found."
-    )
-    return flash_redirect(back, msg, "info" if parts else "warning")
+    msg, level = auto_login_flash(result)
+    return flash_redirect(back, msg, level)
 
 
 @router.post("/{account_id}/login", dependencies=UNLOCKED_CSRF)
@@ -187,7 +180,7 @@ def auto_login_flash(result: dict) -> tuple[str, str]:
     if outcome == "submitted":
         return result["message"] + " Press Check status when the mailbox shows.", "warning"
     return (
-        f"Paused for a manual step: {result['message']} Complete CAPTCHA / MFA yourself in the browser window, "
+        f"Paused: {result['message']} Complete any CAPTCHA / MFA step yourself in the browser window, "
         "then press Check status.",
         "warning",
     )
@@ -213,8 +206,10 @@ async def session_check(request: Request, account_id: int, db: Session = Depends
     if page_state == "logged_in":
         return flash_redirect(back, "Page check: the account is logged in — the mailbox session is active.", "success")
     if account.status == AccountStatus.SESSION_EXPIRED.value:
-        return flash_redirect(back, "Page check: the saved session has expired. Sign in again manually.", "warning")
-    return flash_redirect(back, "Page check: the sign-in page is showing. Sign in manually in the browser window.", "info")
+        return flash_redirect(
+            back, "Page check: the saved session has expired. Press Open to sign in again automatically.", "warning"
+        )
+    return flash_redirect(back, "Page check: the sign-in page is showing. Press Open to sign in automatically.", "info")
 
 
 @router.post("/{account_id}/close", dependencies=UNLOCKED_CSRF)
@@ -226,11 +221,18 @@ async def session_close(request: Request, account_id: int, db: Session = Depends
         account = account_service.get_account(db, account_id)
     except NotFoundError as exc:
         return flash_redirect(back, str(exc), "error")
-    closed = await session_service.close_account(account, state.browser)
-    if closed:
-        activity_service.log(db, "browser_closed", "Browser context closed; profile kept", account=account)
+    try:
+        closed = await session_service.close_account(account, state.browser)
+    except BrowserError as exc:
+        activity_service.log(db, "browser_state_failed", str(exc), account=account, level="error")
         db.commit()
-        return flash_redirect(back, f"Closed the browser context for {account.email}. Its profile was kept.", "success")
+        return flash_redirect(back, str(exc), "error")
+    if closed:
+        activity_service.log(db, "browser_closed", "Browser context closed; session state saved", account=account)
+        db.commit()
+        return flash_redirect(
+            back, f"Closed the browser context for {account.email}. Its session state was saved (encrypted).", "success"
+        )
     return flash_redirect(back, f"{account.email} has no running browser context.", "info")
 
 
@@ -244,12 +246,20 @@ async def session_reset(request: Request, account_id: int, db: Session = Depends
     except NotFoundError as exc:
         return flash_redirect(back, str(exc), "error")
     if state.browser.get(account.id) is not None:
-        return flash_redirect(back, "Close the browser context before resetting its profile.", "warning")
-    shutil.rmtree(state.paths.profiles / account.profile_id, ignore_errors=True)
-    account_service.set_status(account, AccountStatus.SAVED, "Browser profile reset")
+        return flash_redirect(back, "Close the browser context before resetting its browser state.", "warning")
+    try:
+        await state.browser.states.delete(account.profile_id)
+    except AmmError as exc:
+        return flash_redirect(back, str(exc), "error")
+    account_service.set_status(account, AccountStatus.SAVED, "Browser state reset")
     account.last_login_at = None
     activity_service.log(
-        db, "profile_reset", f"Deleted browser profile {account.profile_id}; sign-in is required again", account=account
+        db,
+        "profile_reset",
+        f"Deleted saved browser state for {account.profile_id}; sign-in is required again",
+        account=account,
     )
     db.commit()
-    return flash_redirect(back, f"Reset the browser profile for {account.email}. Sign in again to use it.", "success")
+    return flash_redirect(
+        back, f"Reset the saved browser state for {account.email}. Press Open to sign in again automatically.", "success"
+    )

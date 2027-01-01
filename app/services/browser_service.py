@@ -1,5 +1,7 @@
-"""Isolated persistent Playwright browser contexts: one Chromium profile directory per account.
+"""One shared Chromium process with an isolated, non-persistent BrowserContext per active account.
 
+Each account's cookies, localStorage and IndexedDB are restored from (and saved to) an encrypted
+per-account state file through BrowserStateStore, so no full Chromium user-data directory is kept.
 The two-step Atomic Mail sign-in flow (email, then password) and its selectors were confirmed against
 the live sign-in page with Playwright; a wrong password shows [data-testid="login-error-message"]
 quickly. Auto login still never bypasses CAPTCHA/MFA and hands back to the user.
@@ -20,7 +22,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from ..config import Settings
-from ..security import restrict_dir
+from .browser_state import BrowserStateStore
 from .errors import BrowserError
 
 log = logging.getLogger(__name__)
@@ -30,13 +32,6 @@ LOGIN_PATH_RE = re.compile(
 )
 LOGIN_LINK_RE = re.compile(r"\b(log\s*in|sign\s*in)\b", re.IGNORECASE)
 PASSWORD_SELECTOR = "input[type='password']:visible"
-EMAIL_SELECTORS = (
-    "input[type='email']:visible",
-    "input[name*='email' i]:visible",
-    "input[autocomplete='username']:visible",
-    "input[autocomplete='email']:visible",
-    "input[type='text']:visible",
-)
 
 # Atomic Mail sign-in page (from the user's working login script). The form is two steps: email, then password.
 ATOMIC_SIGNIN_PATH = "/app/auth/sign-in"
@@ -62,6 +57,14 @@ TYPE_DELAY_MS = 35
 def _first_line(exc: BaseException) -> str:
     text = str(exc)
     return text.splitlines()[0] if text else type(exc).__name__
+
+
+def target_closed(exc: BaseException) -> bool:
+    """Playwright's 'Target page, context or browser has been closed' (crash, closed window, evicted context)."""
+    return type(exc).__name__ == "TargetClosedError" or "has been closed" in str(exc)
+
+
+_UNSET = object()  # no browser launched yet (None is a real candidate: Playwright's bundled Chromium)
 
 
 def _current_url(page: Any) -> str:
@@ -151,25 +154,47 @@ def classify_page(url: str, has_password_field: bool, base_url: str) -> str:
     return "auth_required"
 
 
+APPROVED_CREDENTIAL_HOSTS = frozenset({"atomicmail.io", "www.atomicmail.io"})
+
+
+def approved_credential_origin(url: str) -> bool:
+    """True only for an HTTPS page on the exact Atomic Mail origin (where a stored password may be typed)."""
+    parsed = urlparse(url)
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and (parsed.hostname or "").lower() in APPROVED_CREDENTIAL_HOSTS
+        and port in (None, 443)
+    )
+
+
 @dataclass
 class ActiveContext:
     account_id: int
+    profile_id: str
     context: Any
     page: Any
     opened_at: float
     last_used: float
     navigate_attempted: bool = False
     busy: bool = False  # sign-in in progress: neither LRU eviction nor the idle sweep may close it
+    state_restored: bool = False  # saved state was loaded into this context on open
 
 
 class BrowserService:
-    def __init__(self, profiles_dir: Path, settings: Settings, playwright_factory=None) -> None:
-        self.profiles_dir = profiles_dir
+    def __init__(self, states: BrowserStateStore, settings: Settings, playwright_factory=None) -> None:
+        self.states = states
         self.settings = settings
         self._factory = playwright_factory  # injectable for tests
         self._pw: Any = None
+        self._browser: Any = None  # one shared Chromium process for every account context
+        self._last_exe: Any = _UNSET  # executable that launched the last browser
         self._contexts: dict[int, ActiveContext] = {}
         self._lock = asyncio.Lock()
+        self.bulk_active = False  # a bulk auto sign-in run currently owns the free context slots
         # Auto-login timing (seconds / ms); tests shorten these instead of sleeping.
         self.nav_timeout_ms = NAV_TIMEOUT_MS
         self.step_timeout_ms = STEP_TIMEOUT_MS
@@ -189,6 +214,77 @@ class BrowserService:
 
                 self._pw = await async_playwright().start()
         return self._pw
+
+    def _launch_options(self) -> dict[str, Any]:
+        options: dict[str, Any] = {
+            "headless": self.settings.browser_headless,
+            "args": ["--no-first-run", "--no-default-browser-check"],
+        }
+        exe = (self.settings.browser_executable or "").strip()
+        if exe:
+            if not Path(exe).exists():
+                raise BrowserError(f"Browser executable not found: {exe}")
+            options["executable_path"] = exe
+        return options
+
+    def _launch_candidates(self) -> list[str | None]:
+        """Executable paths to try: the configured one, else bundled Chromium then installed browsers.
+
+        The executable that launched the last browser is tried last, so a browser that died is not retried first.
+        """
+        options = self._launch_options()
+        if options.get("executable_path"):
+            return [options["executable_path"]]  # the user chose this one: no silent fallback
+        candidates: list[str | None] = [None, *(str(p) for p in installed_browser_paths())]
+        if self._last_exe is not _UNSET and self._last_exe in candidates:
+            index = candidates.index(self._last_exe)
+            candidates = candidates[index + 1:] + candidates[: index + 1]
+        return candidates
+
+    async def _ensure_browser_locked(self) -> Any:
+        """Launch the one shared Chromium process lazily; relaunch it after a crash/disconnect."""
+        connected = getattr(self._browser, "is_connected", None)
+        if self._browser is not None and (connected is None or connected()):
+            return self._browser
+        self._browser = None
+        options = self._launch_options()
+        pw = await self._ensure_pw()
+        browser = None
+        first_error: Exception | None = None
+        for exe in self._launch_candidates():
+            launch_options = {**options, "executable_path": exe} if exe else options
+            try:
+                browser = await pw.chromium.launch(**launch_options)
+                self._last_exe = exe
+                break
+            except Exception as exc:
+                if first_error is None:
+                    first_error = exc
+                try:
+                    await pw.stop()  # a failed launch can leave the driver unusable
+                    self._pw = None
+                    pw = await self._ensure_pw()
+                except Exception:
+                    pass
+        if browser is None:
+            raw = str(first_error) if first_error is not None else ""
+            msg = raw.splitlines()[0] if raw else (type(first_error).__name__ if first_error else "no browser available")
+            raise BrowserError(
+                f"Could not start browser: {msg}. Choose a working Browser executable in Settings "
+                "(Chrome, Edge, Brave or Chromium) or run `uv run playwright install chromium`."
+            ) from first_error
+        self._browser = browser
+        try:
+            browser.on("disconnected", lambda *_: self._browser_disconnected(browser))
+        except Exception:
+            pass
+        return browser
+
+    def _browser_disconnected(self, browser: Any) -> None:
+        # The shared process died: its contexts are gone; the next open relaunches and restores saved state.
+        if self._browser is browser:
+            self._browser = None
+            self._contexts.clear()
 
     def get(self, account_id: int) -> ActiveContext | None:
         return self._contexts.get(account_id)
@@ -211,7 +307,52 @@ class BrowserService:
         if self._contexts.get(account_id) is ctx:
             self._contexts.pop(account_id, None)
 
-    async def _close_locked(self, ctx: ActiveContext) -> None:
+    def _context_alive(self, ctx: ActiveContext) -> bool:
+        """False once the user closed the window/tab or the shared browser died without a close event reaching us.
+
+        Playwright's Page.is_closed() is synchronous; a context with no pages left is also dead (user closed the window).
+        """
+        browser = self._browser
+        connected = getattr(browser, "is_connected", None)
+        if browser is not None and connected is not None and not connected():
+            return False
+        if getattr(ctx.context, "closed", False):  # test doubles
+            return False
+        is_closed = getattr(ctx.page, "is_closed", None)
+        if is_closed is not None:
+            try:
+                if is_closed():
+                    return False
+            except Exception:
+                return False
+        pages = getattr(ctx.context, "pages", None)
+        if isinstance(pages, list) and not pages:
+            return False
+        return True
+
+    def is_alive(self, account_id: int) -> bool:
+        """True when the account still has a running context whose window/tab was not closed."""
+        ctx = self._contexts.get(account_id)
+        return ctx is not None and self._context_alive(ctx)
+
+    async def save_state(self, account_id: int, *, timeout_s: float = 15.0) -> bool:
+        """Read this account's cookies/storage/IndexedDB and save them encrypted. Raises BrowserError on failure."""
+        ctx = self._contexts.get(account_id)
+        if ctx is None:
+            return False
+        try:
+            state = await asyncio.wait_for(ctx.context.storage_state(indexed_db=True), timeout=timeout_s)
+        except Exception as exc:
+            raise BrowserError(
+                f"Could not read the browser state for {ctx.profile_id}: {type(exc).__name__}. The context was kept open."
+            ) from None
+        await self.states.save(ctx.profile_id, state)
+        ctx.state_restored = True
+        return True
+
+    async def _close_locked(self, ctx: ActiveContext, *, save: bool = True) -> None:
+        if save and self._contexts.get(ctx.account_id) is ctx:
+            await self.save_state(ctx.account_id)  # BrowserError: the context stays open and tracked
         self._contexts.pop(ctx.account_id, None)
         try:
             await ctx.context.close()
@@ -219,116 +360,199 @@ class BrowserService:
             log.debug("Closing context for account %s raised %s", ctx.account_id, type(exc).__name__)
 
     async def open(self, account_id: int, profile_id: str, *, busy: bool = False) -> ActiveContext:
-        """Return the account's running context, launching it lazily and evicting the LRU idle one if full.
+        """Return the account's running context, creating an isolated one lazily and evicting the LRU idle one if full.
 
-        busy=True marks the context as being signed in right now, so eviction/sweep leave it alone.
+        The context is non-persistent: this account's encrypted saved state is restored into it. busy=True
+        marks the context as being signed in right now, so eviction/sweep leave it alone.
         """
         async with self._lock:
             existing = self._contexts.get(account_id)
             if existing is not None:
-                existing.last_used = time.time()
-                if busy:
-                    existing.busy = True
-                return existing
+                if self._context_alive(existing):
+                    existing.last_used = time.time()
+                    if busy:
+                        existing.busy = True
+                    return existing
+                # The window was closed behind our back: forget the dead context and open a fresh one.
+                self._contexts.pop(account_id, None)
+                try:
+                    await existing.context.close()
+                except Exception:
+                    pass
 
             settings = self.settings
-            while len(self._contexts) >= max(1, settings.max_active_contexts):
+            self._launch_options()  # validate the configured executable before any state or browser work
+            limit = max(1, settings.max_active_contexts)
+            while len(self._contexts) >= limit:
                 idle = [c for c in self._contexts.values() if not c.busy]
                 if not idle:
                     break  # every running context is mid-login: allow a temporary excess, capped by the caller's pool
+                if busy:
+                    # A bulk sign-in worker must never evict a context the user already had open.
+                    raise BrowserError(
+                        f"Browser session limit ({limit}) is in use by other open contexts. "
+                        "Close one on Sessions or raise Maximum active contexts in Settings."
+                    )
                 oldest = min(idle, key=lambda c: c.last_used)
-                await self._close_locked(oldest)
+                await self._close_locked(oldest)  # saves the evicted account's state first
 
-            profile_dir = self.profiles_dir / profile_id
-            profile_dir.mkdir(parents=True, exist_ok=True)
-            restrict_dir(profile_dir)
-
-            options: dict[str, Any] = {
-                "user_data_dir": str(profile_dir),
-                "headless": settings.browser_headless,
-                "args": ["--no-first-run", "--no-default-browser-check"],
-            }
-            exe = (settings.browser_executable or "").strip()
-            if exe:
-                if not Path(exe).exists():
-                    raise BrowserError(f"Browser executable not found: {exe}")
-                options["executable_path"] = exe
-            pw = await self._ensure_pw()
-            try:
-                context = await pw.chromium.launch_persistent_context(**options)
-            except Exception as exc:
-                raw = str(exc)
-                if "Executable doesn't exist" in raw and not options.get("executable_path"):
-                    # No explicit browser and no bundled Chromium: try installed Chromium-based browsers.
-                    for fallback in installed_browser_paths():
-                        try:
-                            context = await pw.chromium.launch_persistent_context(**{**options, "executable_path": str(fallback)})
-                            break
-                        except Exception:
-                            continue
-                    else:
-                        context = None
-                    if context is None:
-                        msg = (
-                            "Playwright Chromium is not installed and no Chrome/Edge/Brave was found. "
-                            "Run `uv run playwright install chromium` or set a Browser executable in Settings."
-                        )
-                        raise BrowserError(f"Could not start browser: {msg}") from exc
-                else:
-                    msg = raw.splitlines()[0] if raw else type(exc).__name__
-                    raise BrowserError(f"Could not start browser: {msg}") from exc
-
+            storage_state = await self.states.load(profile_id)
+            context_options: dict[str, Any] = {}
+            if storage_state is not None:
+                context_options["storage_state"] = storage_state
+            context = None
+            last_exc: Exception | None = None
+            for _attempt in range(2):
+                browser = await self._ensure_browser_locked()
+                try:
+                    context = await browser.new_context(**context_options)
+                    break
+                except Exception as exc:
+                    last_exc = exc
+                    if not target_closed(exc):
+                        break
+                    self._browser = None  # the shared browser died instead: relaunch and try once more
+            if context is None:
+                raise BrowserError(f"Could not open a browser context: {_first_line(last_exc)}")
             try:
                 context.set_default_timeout(15000)
             except Exception:
                 pass
             page = context.pages[0] if context.pages else await context.new_page()
             now = time.time()
-            ctx = ActiveContext(account_id=account_id, context=context, page=page, opened_at=now, last_used=now, busy=busy)
+            ctx = ActiveContext(
+                account_id=account_id,
+                profile_id=profile_id,
+                context=context,
+                page=page,
+                opened_at=now,
+                last_used=now,
+                busy=busy,
+                state_restored=storage_state is not None,
+            )
             self._contexts[account_id] = ctx
             context.on("close", lambda *_: self._forget(account_id, ctx))
+            self._watch_page(ctx, page)
             return ctx
 
-    async def close(self, account_id: int) -> bool:
+    def _watch_page(self, ctx: ActiveContext, page: Any) -> None:
+        """Detect a user-closed window/tab at once: re-attach a remaining tab, else forget the dead context."""
+        try:
+            page.on("close", lambda *_args, c=ctx, p=page: self._page_closed(c, p))
+        except Exception:
+            pass  # test double without events: liveness is still checked on the next open()
+
+    def _page_closed(self, ctx: ActiveContext, page: Any) -> None:
+        if self._contexts.get(ctx.account_id) is not ctx or ctx.page is not page:
+            return
+        pages = getattr(ctx.context, "pages", None)
+        if isinstance(pages, list) and pages and not getattr(ctx.context, "closed", False):
+            ctx.page = pages[-1]
+            self._watch_page(ctx, ctx.page)
+        else:
+            self._contexts.pop(ctx.account_id, None)
+
+    async def reopen(self, account_id: int, profile_id: str, *, busy: bool = False) -> ActiveContext:
+        """Open again after the context/browser was closed mid-use: drop the dead one, relaunch if needed, restore state."""
+        async with self._lock:
+            old = self._contexts.pop(account_id, None)
+            if old is not None:
+                try:
+                    await old.context.close()
+                except Exception:
+                    pass
+            connected = getattr(self._browser, "is_connected", None)
+            if self._browser is not None and connected is not None and not connected():
+                self._browser = None
+        return await self.open(account_id, profile_id, busy=busy)
+
+    async def close(self, account_id: int, *, save: bool = True) -> bool:
+        """Close one account's context (saving its encrypted state first). Returns False when it was not open."""
         async with self._lock:
             ctx = self._contexts.get(account_id)
             if ctx is None:
                 return False
-            await self._close_locked(ctx)
+            await self._close_locked(ctx, save=save)
+            return True
+
+    async def release(self, account_id: int) -> bool:
+        """Drop a context without saving its state again (closes a bulk-sign-in profile whose close failed)."""
+        async with self._lock:
+            ctx = self._contexts.get(account_id)
+            if ctx is None:
+                return False
+            await self._close_locked(ctx, save=False)
             return True
 
     async def clear_cookies(self, account_id: int) -> bool:
-        """Drop the profile's cookies so the next visit shows the sign-in form (used by Re-sign in)."""
+        """Drop the context's cookies and saved state so the next visit shows the sign-in form (used by Re-sign in)."""
         ctx = self._contexts.get(account_id)
         if ctx is None:
             return False
+        ok = True
         try:
             await ctx.context.clear_cookies()
-            return True
         except Exception:
-            return False
+            ok = False
+        try:
+            await self.states.delete(ctx.profile_id)
+            ctx.state_restored = False
+        except BrowserError:
+            ok = False
+        return ok
 
     async def close_all(self) -> None:
+        failures: list[str] = []
         async with self._lock:
             for ctx in list(self._contexts.values()):
-                await self._close_locked(ctx)
+                if self._contexts.get(ctx.account_id) is not ctx:
+                    continue  # removed by its own close callback (e.g. the user closed the window)
+                try:
+                    await self._close_locked(ctx)
+                except BrowserError as exc:
+                    failures.append(str(exc))
+                    self._contexts.pop(ctx.account_id, None)
+                    try:
+                        await ctx.context.close()
+                    except Exception:
+                        pass
+            browser, self._browser = self._browser, None
+            self._last_exe = _UNSET
+            if browser is not None:
+                try:
+                    await browser.close()
+                except Exception:
+                    pass
         if self._pw is not None:
             try:
                 await self._pw.stop()
             except Exception:
                 pass
             self._pw = None
+        if failures:
+            raise BrowserError(
+                f"Closed the browser, but browser state could not be saved for {len(failures)} account(s): {failures[0]}"
+            )
 
     async def sweep_inactive(self) -> list[int]:
-        """Close contexts unused for longer than the configured inactivity timeout. Profiles are kept."""
+        """Close contexts unused for longer than the configured inactivity timeout, saving each one's state first."""
         cutoff = self.settings.session_inactivity_timeout_min * 60
         now = time.time()
         closed: list[int] = []
+        failures: list[str] = []
         async with self._lock:
             for ctx in list(self._contexts.values()):
                 if now - ctx.last_used > cutoff and not ctx.busy:
-                    await self._close_locked(ctx)
+                    try:
+                        await self._close_locked(ctx)
+                    except BrowserError as exc:
+                        failures.append(str(exc))  # state not saved: keep this context open
+                        continue
                     closed.append(ctx.account_id)
+        if failures:
+            raise BrowserError(
+                f"Closed {len(closed)} idle context(s), but could not save the rest: {failures[0]}"
+            )
         return closed
 
     async def _has_password_field(self, page: Any) -> bool:
@@ -400,6 +624,7 @@ class BrowserService:
             new_page = popup.value  # Playwright's EventInfo.value is the Page itself
             await new_page.wait_for_load_state("domcontentloaded")
             ctx.page = new_page
+            self._watch_page(ctx, new_page)
             return new_page
         except Exception:
             pass
@@ -478,11 +703,6 @@ class BrowserService:
                 return "inbox"
             if await self._sign_in_error(page):
                 return "rejected"
-            try:
-                if await page.locator(ATOMIC_POPUP_CLOSE_SELECTOR).count() > 0:
-                    return "inbox"
-            except Exception:
-                pass
             if time.monotonic() >= deadline:
                 return "timeout"
             await asyncio.sleep(0.5)
@@ -510,14 +730,24 @@ class BrowserService:
         try:
             await page.goto(target, wait_until="domcontentloaded", timeout=self.nav_timeout_ms)
         except Exception as exc:
-            raise BrowserError(f"Could not open {target}: {_first_line(exc)}") from exc
+            raise BrowserError(f"Could not open {target}: {_first_line(exc)}") from exc  # target_closed() retries once
         await self._settle_entry(page)
         start_url = _current_url(page)
+        if not start_url or start_url == "about:blank":
+            # The navigation ended on a blank tab: load the entry once more before handing over to the user.
+            try:
+                await page.goto(target, wait_until="domcontentloaded", timeout=self.nav_timeout_ms)
+            except Exception as exc:
+                raise BrowserError(f"Could not open {target}: {_first_line(exc)}") from exc
+            await self._settle_entry(page)
+            start_url = _current_url(page)
         if mailbox_settled(start_url):
             return done("logged_in", "Already signed in; the mailbox is open.")
+        if not approved_credential_origin(start_url):
+            return done("manual", "The page is not the HTTPS Atomic Mail sign-in page. Finish the sign-in in the browser window.")
         host = (urlparse(start_url).hostname or "").lower().removeprefix("www.")
         if host != ATOMIC_SIGNIN_HOST:
-            return done("manual", f"The sign-in page did not load ({host or 'no host'}). Finish signing in manually.")
+            return done("manual", f"The sign-in page did not load ({host or 'no host'}). Finish the sign-in in the browser window.")
 
         deadline = time.monotonic() + self.step_timeout_ms / 1000
 
@@ -533,14 +763,14 @@ class BrowserService:
         if mailbox_settled(_current_url(page)):
             return done("logged_in", "Already signed in; the mailbox is open.")
         if un is None:
-            return done("manual", "No sign-in form was found on the page. Finish signing in manually.")
+            return done("manual", "No sign-in form was found on the page. Finish the sign-in in the browser window.")
         try:
             await self._type(un, email)
             submit = page.locator(ATOMIC_SUBMIT_SELECTOR).first
             await submit.wait_for(state="visible", timeout=self.step_timeout_ms)
             await submit.click()
         except Exception as exc:
-            return done("manual", f"Could not submit the email step ({_first_line(exc)}). Finish signing in manually.")
+            return done("manual", f"Could not submit the email step ({_first_line(exc)}). Finish the sign-in in the browser window.")
         await page.wait_for_timeout(self.submit_pause_ms)
 
         # Step 2: password, then the sign-in button.
@@ -549,14 +779,16 @@ class BrowserService:
         if mailbox_settled(_current_url(page)):
             return done("logged_in", "Already signed in; the mailbox is open.")
         if pw is None:
-            return done("manual", "The password step did not appear. Finish signing in manually.")
+            return done("manual", "The password step did not appear. Finish the sign-in in the browser window.")
+        if not approved_credential_origin(_current_url(page)):
+            return done("manual", "The page left the HTTPS Atomic Mail sign-in origin. Finish the sign-in in the browser window.")
         try:
             await self._type(pw, password)
             signin = page.locator(ATOMIC_SIGNIN_SELECTOR).first
             await signin.wait_for(state="visible", timeout=self.step_timeout_ms)
             await signin.click()
         except Exception as exc:
-            return done("manual", f"Could not submit the password step ({_first_line(exc)}). Finish signing in manually.")
+            return done("manual", f"Could not submit the password step ({_first_line(exc)}). Finish the sign-in in the browser window.")
 
         waited = await self._wait_for_inbox(page, self.inbox_timeout_s)
         if waited == "rejected":
@@ -570,27 +802,3 @@ class BrowserService:
         await page.wait_for_timeout(1500)
         await self._close_promo_popup(page)
         return done("logged_in", "Signed in; the mailbox is open.")
-
-    async def fill_credentials(self, ctx: ActiveContext, email: str, password: str) -> dict[str, bool]:
-        """Fill, but never submit, the login form. The user reviews and submits it manually."""
-        page = ctx.page
-        filled = {"email": False, "password": False}
-        if not await self._has_password_field(page):
-            return filled
-        for selector in EMAIL_SELECTORS:
-            loc = page.locator(selector).first
-            try:
-                if await loc.count() and await loc.is_visible():
-                    await loc.fill(email)
-                    filled["email"] = True
-                    break
-            except Exception:
-                continue
-        pw = page.locator(PASSWORD_SELECTOR).first
-        try:
-            if await pw.count():
-                await pw.fill(password)
-                filled["password"] = True
-        except Exception:
-            pass
-        return filled

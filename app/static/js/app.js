@@ -93,6 +93,14 @@
           if (groupSel.focus) groupSel.focus();
         }
       }
+      if (action && action.value === "auto_login" && !e.defaultPrevented) {
+        var applyBtn = $("#bulk-apply");
+        if (applyBtn) {
+          applyBtn.disabled = true;
+          applyBtn.textContent = "Signing in…";
+          applyBtn.setAttribute("aria-busy", "true");
+        }
+      }
     }
     // data-busy="…": show progress text on the submit button while the browser opens / signs in.
     if (form.dataset.busy) {

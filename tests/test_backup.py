@@ -207,7 +207,7 @@ class TestRestore:
         original = mk_backup(state, state.backup_dir).read_text(encoding="utf-8")
         with state.sessions() as db:
             alice = db.scalar(select(Account).where(Account.email == "alice@atomicmail.io"))
-            account_service.delete_account(db, alice, state.credentials, state.paths.profiles)
+            account_service.delete_account(db, alice, state.credentials, state.paths.states)
             db.commit()
         result = do_restore(state, original)
         assert result == {"added": 1, "skipped": 2, "credentials_added": 1}
@@ -223,7 +223,7 @@ class TestRestore:
         content = mk_backup(state, state.backup_dir).read_text(encoding="utf-8")
         with state.sessions() as db:
             for account in db.scalars(select(Account)).all():
-                account_service.delete_account(db, account, state.credentials, state.paths.profiles)
+                account_service.delete_account(db, account, state.credentials, state.paths.states)
             db.commit()
         result = do_restore(state, content)
         assert result["added"] == 3
@@ -331,7 +331,7 @@ def test_web_settings_restore_upload_restores_deleted_accounts(web):
 
     with state.sessions() as db:
         row = db.scalar(select(Account).where(Account.email == "restoreme@atomicmail.io"))
-        account_service.delete_account(db, row, state.credentials, state.paths.profiles)
+        account_service.delete_account(db, row, state.credentials, state.paths.states)
         db.commit()
     assert state.credentials.get_password(acc.credential_ref if acc.credential_ref else "") is None
 

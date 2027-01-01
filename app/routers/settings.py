@@ -13,6 +13,7 @@ from ..config import DEFAULT_LOGIN_URL, Settings
 from ..schemas import SettingsForm
 from ..security import hash_pin, verify_pin
 from ..services import activity_service, backup_service
+from ..services.browser_state import delete_legacy_profiles, legacy_profiles_info
 from ..services.errors import AmmError
 from ..web import UNLOCKED, UNLOCKED_CSRF, flash_redirect, get_db, get_state, redirect_to, render
 
@@ -21,19 +22,56 @@ router = APIRouter(prefix="/settings")
 
 def _settings_context(request: Request, db: Session, error: str = "") -> dict:
     state = get_state(request)
+    legacy_exists, legacy_bytes = legacy_profiles_info(state.paths.data_dir)
     return {
         "settings": state.settings,
         "paths": {
             "data_dir": str(state.paths.data_dir),
+            "states": str(state.paths.states),
             "profiles": str(state.paths.profiles),
             "backups": str(state.backup_dir),
             "db": str(state.paths.db),
             "vault": str(state.paths.data_dir / "credentials.vault"),
         },
+        "legacy_profiles": {"exists": legacy_exists, "bytes": legacy_bytes},
         "backups": state.backups(),
         "pin_set": bool(state.security.pin_hash),
         "error": error,
     }
+
+
+@router.post("/cleanup-profiles", dependencies=UNLOCKED_CSRF)
+async def cleanup_legacy_profiles(request: Request, db: Session = Depends(get_db)) -> Response:
+    """User-confirmed deletion of the old browser_profiles folder only (sign-in may be needed again)."""
+    state = get_state(request)
+    raw = await request.form()
+    if str(raw.get("confirm") or "") != "delete-legacy-browser-profiles":
+        return flash_redirect("/settings", "Legacy profile deletion was not confirmed.", "error")
+    if any(True for _ctx in state.browser.active()):
+        return flash_redirect(
+            "/settings", "Close all running browser contexts before deleting the legacy browser profiles.", "warning"
+        )
+    try:
+        removed = delete_legacy_profiles(state.paths.data_dir)
+    except AmmError as exc:
+        return flash_redirect("/settings", str(exc), "error")
+    except OSError as exc:
+        return flash_redirect(
+            "/settings", f"Could not delete the legacy browser profiles: {type(exc).__name__}", "error"
+        )
+    if not removed:
+        return flash_redirect("/settings", "No legacy browser_profiles folder was found.")
+    activity_service.log(
+        db,
+        "profiles_cleanup",
+        f"Deleted the legacy {state.paths.profiles.name}/ folder; sign-in may be required again where no saved state exists",
+    )
+    db.commit()
+    return flash_redirect(
+        "/settings",
+        "Deleted the legacy browser_profiles folder. Accounts still use their encrypted saved browser state; "
+        "where none was saved, sign in again.",
+    )
 
 
 @router.get("", response_class=HTMLResponse, dependencies=UNLOCKED)

@@ -82,7 +82,7 @@ account2@atomicmail.io,,Testing account,Testing,false</pre>
     <section class="card" aria-labelledby="imp-accounts-rules-title">
       <div class="card-head"><h2 id="imp-accounts-rules-title">{{ icon('shield-check', 17) }} What happens on confirm</h2></div>
       <ul class="steps">
-        <li><strong>New</strong> rows are added as enabled accounts, each getting its own browser profile slot.</li>
+        <li><strong>New</strong> rows are added as enabled accounts, each getting its own isolated browser context and saved state slot.</li>
         <li>A <strong>password</strong> on a new row is written to the encrypted credential vault and linked to that account. It is never shown in the preview, the database or the activity log.</li>
         <li>After the import, AMM starts <strong>Auto sign in</strong> for the new accounts that got a password. CAPTCHA / MFA still pause for you in the browser window; results are shown on the Sessions page.</li>
         <li><strong>Already saved</strong> rows are skipped — existing details and any stored password are never overwritten by an import.</li>
@@ -95,7 +95,7 @@ account2@atomicmail.io,,Testing account,Testing,false</pre>
     <section class="card">
       <div class="row" style="flex-wrap: nowrap; align-items: flex-start">
         <span class="kpi-icon tone-warning">{{ icon('alert-triangle', 17) }}</span>
-        <p class="small muted">Do not put passwords, recovery seed phrases, recovery codes or other secrets in the <code>notes</code> or <code>description</code> columns: account metadata is exported as plain text. AMM never stores recovery seed phrases — leave them out of import files. Delete downloaded files and clear the clipboard after use.</p>
+        <p class="small muted">Do not put passwords, recovery seed phrases, recovery codes or other secrets in the <code>notes</code> or <code>description</code> columns: exports are plain text (and a confirmed export writes the stored password too). AMM never stores recovery seed phrases — leave them out of import files. Delete downloaded files and clear the clipboard after use.</p>
       </div>
     </section>
   </div>

@@ -39,7 +39,7 @@
     <form method="post" action="/sessions/{{ account.id }}/open">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="next" value="/accounts/{{ account.id }}">
-      <button type="submit" class="btn btn-primary" title="Open the Atomic Mail site in this account's isolated browser profile">{{ icon('play', 15) }} Open mailbox</button>
+      <button type="submit" class="btn btn-primary" title="Open the Atomic Mail site in this account's isolated browser context and sign in automatically with the stored credential">{{ icon('play', 15) }} Open mailbox</button>
     </form>
     {% else %}
     <button type="button" class="btn btn-primary" disabled title="Enable the account first">{{ icon('play', 15) }} Open mailbox</button>
@@ -51,14 +51,8 @@
       <input type="hidden" name="next" value="/accounts/{{ account.id }}">
       <button type="submit" class="btn btn-primary" title="Type the stored email and password into the Atomic Mail sign-in form and press its buttons. CAPTCHA and MFA are never bypassed — AMM pauses for you.">{{ icon('log-in', 15) }} Auto sign in</button>
     </form>
-    <form method="post" action="/sessions/{{ account.id }}/fill">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <input type="hidden" name="next" value="/accounts/{{ account.id }}">
-      <button type="submit" class="btn" title="Type the stored email and password into the login form in the open browser window">{{ icon('key-round', 15) }} Fill login form from stored credential</button>
-    </form>
     {% else %}
     <button type="button" class="btn btn-primary" disabled title="{% if not is_open %}Open the mailbox browser first{% else %}No stored credential — save a password below first{% endif %}">{{ icon('log-in', 15) }} Auto sign in</button>
-    <button type="button" class="btn" disabled title="{% if not is_open %}Open the mailbox browser first{% else %}No stored credential — save a password below first{% endif %}">{{ icon('key-round', 15) }} Fill login form from stored credential</button>
     {% endif %}
 
     {% if is_open %}
@@ -70,7 +64,7 @@
     <form method="post" action="/sessions/{{ account.id }}/close">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="next" value="/accounts/{{ account.id }}">
-      <button type="submit" class="btn" title="Close the browser context; the profile and its cookies are kept">{{ icon('square', 14) }} Close browser session</button>
+      <button type="submit" class="btn" title="Close the browser context; its encrypted session state is saved">{{ icon('square', 14) }} Close browser session</button>
     </form>
     {% else %}
     <button type="button" class="btn" disabled title="No browser session is open for this account">{{ icon('refresh-cw', 15) }} Check status</button>
@@ -78,19 +72,19 @@
     {% endif %}
 
     {% if is_open %}
-    <button type="button" class="btn btn-danger-ghost" disabled title="Close the browser session before resetting its profile">{{ icon('rotate-ccw', 15) }} Reset browser profile</button>
+    <button type="button" class="btn btn-danger-ghost" disabled title="Close the browser session before resetting its saved state">{{ icon('rotate-ccw', 15) }} Reset browser state</button>
     {% else %}
-    <form method="post" action="/sessions/{{ account.id }}/reset" data-confirm="Reset the browser profile for {{ account.email }}? Its cookies and local storage will be deleted and you will have to sign in again.">
+    <form method="post" action="/sessions/{{ account.id }}/reset" data-confirm="Reset the saved browser state for {{ account.email }}? Its encrypted cookies, localStorage and IndexedDB state will be deleted and you will have to sign in again.">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="next" value="/accounts/{{ account.id }}">
-      <button type="submit" class="btn btn-danger-ghost" title="Delete this account's browser profile; you will need to sign in again">{{ icon('rotate-ccw', 15) }} Reset browser profile</button>
+      <button type="submit" class="btn btn-danger-ghost" title="Delete this account's saved browser state; you will need to sign in again">{{ icon('rotate-ccw', 15) }} Reset browser state</button>
     </form>
     {% endif %}
 
-    <form method="post" action="/accounts/{{ account.id }}/delete" data-confirm="Delete {{ account.email }}? Its browser profile and stored credential will also be removed." style="margin-left: auto">
+    <form method="post" action="/accounts/{{ account.id }}/delete" data-confirm="Delete {{ account.email }}? Its saved browser state and stored credential will also be removed." style="margin-left: auto">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="next" value="/accounts">
-      <button type="submit" class="btn btn-danger-ghost" title="Delete this account, its browser profile and its stored credential">{{ icon('trash-2', 15) }} Delete account</button>
+      <button type="submit" class="btn btn-danger-ghost" title="Delete this account, its saved browser state and its stored credential">{{ icon('trash-2', 15) }} Delete account</button>
     </form>
   </div>
 </section>
@@ -106,7 +100,7 @@
       {% if has_credential %}
       <p class="small muted" style="margin-bottom: 12px">A password is stored for this account in the encrypted credential vault. It is never shown again — you can only replace or remove it.</p>
       {% else %}
-      <p class="small muted" style="margin-bottom: 12px">No password is stored for this account yet. Storing one lets AMM fill the login form for you; it is kept in the encrypted credential vault, not in the database.</p>
+      <p class="small muted" style="margin-bottom: 12px">No password is stored for this account yet. Storing one lets AMM sign in automatically; it is kept in the encrypted credential vault, not in the database.</p>
       {% endif %}
 
       <form method="post" action="/accounts/{{ account.id }}/credential" autocomplete="off">
@@ -120,15 +114,15 @@
             </div>
             <button type="submit" class="btn btn-primary">{{ icon('save', 15) }} Save password</button>
           </div>
-          <span class="field-hint" id="cred-hint">The password is sent once to the local server and stored in the encrypted credential vault. It is never rendered back, logged, or exported.</span>
+          <span class="field-hint" id="cred-hint">The password is sent once to the local server and stored in the encrypted credential vault. It is never rendered back or logged; it appears in plain text only in a confirmed export.</span>
         </div>
       </form>
 
-      <p class="small muted mt-2">Passwords never appear in this dashboard, exports, backups in plaintext, or logs.</p>
+      <p class="small muted mt-2">Passwords never appear in this dashboard, logs or plain-text backups; only a confirmed export (CSV, JSON or TXT) writes them in plain text.</p>
 
       {% if has_credential %}
       <hr>
-      <form method="post" action="/accounts/{{ account.id }}/credential/delete" data-confirm="Remove the stored credential for {{ account.email }}? The mailbox stays saved, but AMM can no longer fill its login form.">
+      <form method="post" action="/accounts/{{ account.id }}/credential/delete" data-confirm="Remove the stored credential for {{ account.email }}? The mailbox stays saved, but AMM can no longer sign in automatically.">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <button type="submit" class="btn btn-danger-ghost btn-sm">{{ icon('trash-2', 14) }} Remove stored credential</button>
       </form>
@@ -202,11 +196,10 @@
     <section class="card" aria-labelledby="workflow-title">
       <div class="card-head"><h2 id="workflow-title">{{ icon('list', 17) }} How to sign in</h2></div>
       <ol class="steps">
-        <li><strong>Open mailbox</strong> — the account's isolated browser profile opens the Atomic Mail mailbox entry (<code>https://atomicmail.io/app/mailbox/</code>).</li>
-        <li>If a valid session exists, the site lands on the mailbox itself; otherwise it redirects to the sign-in page.</li>
-        <li>Otherwise click <strong>Auto sign in</strong>: AMM types the stored email, presses the sign-in page's buttons, types the password and submits. It stops and leaves the window to you if the form is not where it expects, or if a CAPTCHA or MFA step appears.</li>
-        <li>Or click <strong>Fill login form from stored credential</strong> and submit the form in the browser window yourself.</li>
-        <li>Complete CAPTCHA / MFA manually if asked.</li>
+        <li><strong>Open mailbox</strong> — the account's isolated browser context opens the Atomic Mail mailbox entry (<code>https://atomicmail.io/app/mailbox/</code>) with its saved encrypted state (cookies, localStorage, IndexedDB) and signs in automatically with the stored email and password.</li>
+        <li>If a valid session exists, the site lands on the mailbox itself; no password is typed.</li>
+        <li>Otherwise AMM types the stored email, presses the sign-in page's buttons, types the password and submits. It stops and leaves the window to you if the form is not where it expects, or if a CAPTCHA or MFA step appears.</li>
+        <li>Complete any CAPTCHA / MFA step in the browser window if asked.</li>
         <li>Return here and press <strong>Check status</strong> (or wait for the automatic check).</li>
       </ol>
       <p class="small muted mt-3">AMM never bypasses CAPTCHA, MFA or anti-bot checks.</p>
