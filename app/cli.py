@@ -31,12 +31,12 @@ def main(argv: list[str] | None = None) -> int:
         prog="am",
         description=(
             "Atomic Mail Manager - local dashboard for managing multiple @atomicmail.io accounts "
-            "with an isolated, encrypted browser session per account. Default address: http://127.0.0.1:8000"
+            "with an isolated, encrypted browser session per account. Default address: http://127.0.0.1:8710"
         ),
     )
     parser.add_argument("--version", action="version", version=f"Atomic Mail Manager {__version__}")
     parser.add_argument("--host", default="127.0.0.1", help="Bind address (default 127.0.0.1, localhost only)")
-    parser.add_argument("--port", type=int, default=8000, help="Port (default 8000)")
+    parser.add_argument("--port", type=int, default=8710, help="Port (default 8710)")
     parser.add_argument("--data-dir", default=None, help="Runtime data directory (default: per-user app data dir)")
     parser.add_argument("--no-browser", action="store_true", help="Do not open the dashboard in the default browser")
     parser.add_argument("--reload", action="store_true", help="Auto-reload on code changes (development)")

@@ -43,7 +43,7 @@ uv run playwright install chromium        # optional: AMM auto-uses installed Ch
 ## 🚀 Usage
 
 ```powershell
-uv run am                                 # http://127.0.0.1:8000
+uv run am                                 # http://127.0.0.1:8710
 uv run am --help
 uv run am --version
 ```
@@ -51,7 +51,7 @@ uv run am --version
 After `pip install`, use the installed commands directly:
 
 ```bash
-am                     # start dashboard on http://127.0.0.1:8000
+am                     # start dashboard on http://127.0.0.1:8710
 am --port 9000         # custom port
 am --data-dir PATH     # custom data directory
 atomic-manager         # same CLI under its full name
@@ -120,7 +120,7 @@ Tests use fake Playwright objects and an in-memory credential backend; no networ
 
 ## ❓ Troubleshooting
 
-- 🔐 Check **Settings** if the dashboard does not open `http://127.0.0.1:8000` — the port can be changed with `am --port PORT`.
+- 🔐 Check **Settings** if the dashboard does not open `http://127.0.0.1:8710` — the port can be changed with `am --port PORT`.
 - 🌐 If no browser launches, set **Settings → Browser executable** to your Chrome / Edge / Brave path.
 - 👤 CAPTCHA / MFA accounts pause Auto sign in — finish the sign-in in the opened browser window, then press **Check status**.
 - 🧹 Saved browser states, legacy profiles and the credential vault live in `~/.config/atomic-mail-manager/` — delete that folder only if you want to reset all data. To free space from old full Chromium profiles, use **Settings → Old browser profiles → Delete old browser profiles** (or **Reset browser state** on a single account).
