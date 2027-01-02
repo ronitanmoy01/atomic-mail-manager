@@ -33,6 +33,12 @@ AMM is **not** an email client or server. It opens the official [Atomic Mail](ht
 pip install atomic-mail-manager
 ```
 
+Or with uv as an isolated CLI tool (installs in its own environment and exposes `am` globally):
+
+```bash
+uv tool install atomic-mail-manager
+```
+
 Or run from source:
 
 ```powershell
@@ -48,7 +54,7 @@ uv run am --help
 uv run am --version
 ```
 
-After `pip install`, use the installed commands directly:
+After `pip install` or `uv tool install`, use the installed commands directly:
 
 ```bash
 am                     # start dashboard on http://127.0.0.1:8710
